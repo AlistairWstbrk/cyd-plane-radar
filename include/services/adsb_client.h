@@ -42,6 +42,14 @@ void init();
 /** Copy current aircraft (nearest first is NOT guaranteed). Thread-safe. */
 size_t snapshotAircraft(Aircraft* out, size_t max_out, unsigned long* out_last_update_ms);
 
+/**
+ * Call `fn` for each current aircraft while holding the feed lock (so keep it
+ * short: copy what you need). `out_seq` gets a counter that changes with every
+ * published list. Returns the number of aircraft visited.
+ */
+size_t visitAircraft(void (*fn)(const Aircraft& ac, size_t index, void* ctx), void* ctx,
+                     unsigned long* out_last_update_ms, uint32_t* out_seq);
+
 FeedStatus status();
 
 /** Blocking fetch from adsb.fi; keeps the kMaxAircraft nearest. */
@@ -60,5 +68,11 @@ void injectForTest(const Aircraft* list, size_t count);
 /** Serialises TLS sessions (ADS-B, airport lookup) to bound heap use. */
 bool netLock(uint32_t timeout_ms);
 void netUnlock();
+/**
+ * Close the kept-alive feed connection (frees its ~40 KB TLS session). Call
+ * while holding netLock(), before work that needs the memory (airport lookup,
+ * firmware upload). The next poll reconnects.
+ */
+void closeIdleConnection();
 
 }  // namespace services::adsb

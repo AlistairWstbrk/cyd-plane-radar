@@ -38,24 +38,24 @@ bool s_time_configured = false;
 
 void adsbTask(void*) {
   for (;;) {
-    const auto& cfg = settings::get();
+    // A consistent copy: the UI task (other core) may be changing the settings.
+    const settings::FetchParams fp = settings::fetchParams();
     if (services::adsb::simulationCount() > 0) {
-      services::adsb::simulateUpdate(cfg.lat, cfg.lon, settings::fetchRadiusKm());
+      services::adsb::simulateUpdate(fp.lat, fp.lon, fp.radius_km);
       vTaskDelay(pdMS_TO_TICKS(1000));
       continue;
     }
     if (WiFi.status() == WL_CONNECTED) {
-      services::adsb::fetchUpdate(cfg.lat, cfg.lon, settings::fetchRadiusKm(), cfg.show_ground);
+      services::adsb::fetchUpdate(fp.lat, fp.lon, fp.radius_km, fp.show_ground);
     }
-    unsigned long wait = cfg.fetch_s * 1000UL;
+    unsigned long wait = fp.fetch_s * 1000UL;
     if (wait < config::kAdsbMinFetchIntervalMs) wait = config::kAdsbMinFetchIntervalMs;
-    // Sleep in slices so a range/location change triggers a quick refetch.
-    const uint8_t range = cfg.range_idx;
-    const double lat = cfg.lat;
+    // Sleep in slices so a range/location/filter change triggers a quick refetch.
     for (unsigned long t = 0; t < wait; t += 250) {
       vTaskDelay(pdMS_TO_TICKS(250));
-      if (settings::get().range_idx != range || settings::get().lat != lat ||
-          services::adsb::simulationCount() > 0) {
+      const settings::FetchParams now = settings::fetchParams();
+      if (now.range_idx != fp.range_idx || now.lat != fp.lat || now.lon != fp.lon ||
+          now.show_ground != fp.show_ground || services::adsb::simulationCount() > 0) {
         if (t >= 1000) break;  // keep >= 1 s between requests (API limit)
       }
     }
@@ -174,7 +174,7 @@ void runCommand(char* line) {
     Serial.printf("RDDID(04)=%06lx  ID4(D3)=%06lx  (ILI9341 -> D3=..9341)\n",
                   static_cast<unsigned long>(id04), static_cast<unsigned long>(idd3));
   } else if (!strcmp(cmd, "cal")) { ui::touch::calibrate(); ui::requestRedraw(); }
-  else if (!strcmp(cmd, "reboot")) ESP.restart();
+  else if (!strcmp(cmd, "reboot")) { settings::flush(); ESP.restart(); }
   else Serial.printf("unknown: %s (try help)\n", cmd);
 }
 

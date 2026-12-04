@@ -20,7 +20,6 @@ constexpr unsigned long kTrailExpireMs = 90000;
 constexpr size_t kMaxSegments = 160;
 constexpr size_t kMaxLabels = 32;
 
-services::adsb::Aircraft s_snap[services::adsb::kMaxAircraft];
 Target s_targets[services::adsb::kMaxAircraft];
 size_t s_count = 0;
 unsigned long s_feed_ms = 0;
@@ -29,6 +28,12 @@ char s_sel_hex[7] = "";
 int s_sel_idx = -1;
 
 Trail s_trails[kMaxTrails];
+// Trail slot for each feed-list position (255 = none). Rebuilt when the feed
+// list or the trails change, so a frame maps targets to trails in O(n).
+uint8_t s_trail_of_feed[services::adsb::kMaxAircraft];
+uint32_t s_trail_map_seq = 0;
+uint32_t s_trail_map_filter = 0;  // filter settings the map was built with
+bool s_trail_map_valid = false;
 
 Segment s_segments[kMaxSegments];
 size_t s_seg_count = 0;
@@ -40,8 +45,16 @@ size_t s_alert_n = 0;
 size_t s_alert_count = 0;
 bool s_new_alert = false;
 
+/** cos(centre latitude); cached, as it is needed for every projected point. */
 float cosCenter() {
-  return cosf(static_cast<float>(settings::get().lat) * kDegToRad);
+  static double s_lat = NAN;
+  static float s_cos = 1.0f;
+  const double lat = settings::get().lat;
+  if (!(lat == s_lat)) {  // also true on the first call (NaN)
+    s_lat = lat;
+    s_cos = cosf(static_cast<float>(lat) * kDegToRad);
+  }
+  return s_cos;
 }
 
 void extrapolate(const services::adsb::Aircraft& p, unsigned long base_ms, float* lat,
@@ -232,21 +245,51 @@ void toScreen(float lat, float lon, int* x, int* y) {
   *y = static_cast<int>(lroundf(fy));
 }
 
+namespace {
+
+struct CopyCtx {
+  bool show_ground;
+  long max_alt_ft;  // 0 = no limit
+};
+
+/** Feed-lock visitor: copy the aircraft that pass the filters (math happens later). */
+void copyFiltered(const services::adsb::Aircraft& ac, size_t i, void* p) {
+  const auto* f = static_cast<const CopyCtx*>(p);
+  if (ac.on_ground && !f->show_ground) return;
+  if (f->max_alt_ft > 0 && ac.alt_valid && ac.alt_ft > f->max_alt_ft) return;
+  Target& t = s_targets[s_count++];
+  t.ac = ac;
+  t.feed_idx = static_cast<uint8_t>(i);
+}
+
+void rebuildTrailMap() {
+  memset(s_trail_of_feed, 255, sizeof(s_trail_of_feed));
+  for (size_t i = 0; i < s_count; ++i) {
+    const Target& t = s_targets[i];
+    for (size_t j = 0; j < kMaxTrails; ++j) {
+      if (s_trails[j].hex[0] && strcmp(s_trails[j].hex, t.ac.hex) == 0) {
+        s_trail_of_feed[t.feed_idx] = static_cast<uint8_t>(j);
+        break;
+      }
+    }
+  }
+}
+
+}  // namespace
+
 void update() {
-  unsigned long feed_ms = 0;
-  const size_t n = services::adsb::snapshotAircraft(s_snap, services::adsb::kMaxAircraft, &feed_ms);
   const auto& cfg = settings::get();
+  unsigned long feed_ms = 0;
+  uint32_t seq = 0;
+  CopyCtx filter{cfg.show_ground, cfg.max_alt_kft * 1000L};
+  s_count = 0;
+  services::adsb::visitAircraft(copyFiltered, &filter, &feed_ms, &seq);
   const float inner_km = settings::range().outer_km * (kOuterR - kInsideInsetPx) / kOuterR;
   const float k = pxPerKm();
 
-  s_count = 0;
-  for (size_t i = 0; i < n; ++i) {
-    const auto& ac = s_snap[i];
-    if (ac.on_ground && !cfg.show_ground) continue;
-    if (cfg.max_alt_kft > 0 && ac.alt_valid && ac.alt_ft > cfg.max_alt_kft * 1000L) continue;
-    Target& t = s_targets[s_count++];
-    t.ac = ac;
-    extrapolate(ac, feed_ms, &t.lat, &t.lon);
+  for (size_t i = 0; i < s_count; ++i) {
+    Target& t = s_targets[i];
+    extrapolate(t.ac, feed_ms, &t.lat, &t.lon);
     float dx, dy;
     offsetKm(t.lat, t.lon, &dx, &dy);
     t.dist_km = sqrtf(dx * dx + dy * dy);
@@ -266,20 +309,22 @@ void update() {
     s_trail_feed_ms = feed_ms;
     updateTrails(now);
     updateAlerts();
+    s_trail_map_valid = false;
+  }
+  const uint32_t filter_key = (static_cast<uint32_t>(cfg.max_alt_kft) << 1) | (cfg.show_ground ? 1u : 0u);
+  if (cfg.show_trails &&
+      (!s_trail_map_valid || seq != s_trail_map_seq || filter_key != s_trail_map_filter)) {
+    rebuildTrailMap();
+    s_trail_map_seq = seq;
+    s_trail_map_filter = filter_key;
+    s_trail_map_valid = true;
   }
   s_feed_ms = feed_ms;
   s_sel_idx = -1;
   for (size_t i = 0; i < s_count; ++i) {
     Target& t = s_targets[i];
     if (s_sel_hex[0] && strcmp(t.ac.hex, s_sel_hex) == 0) s_sel_idx = static_cast<int>(i);
-    if (cfg.show_trails) {
-      for (size_t j = 0; j < kMaxTrails; ++j) {
-        if (s_trails[j].hex[0] && strcmp(s_trails[j].hex, t.ac.hex) == 0) {
-          t.trail_idx = static_cast<uint8_t>(j);
-          break;
-        }
-      }
-    }
+    if (cfg.show_trails) t.trail_idx = s_trail_of_feed[t.feed_idx];
   }
 }
 

@@ -67,9 +67,21 @@ constexpr size_t kRangeCount = sizeof(kRangePresets) / sizeof(kRangePresets[0]);
 constexpr uint8_t kDefaultRangeIdx = 2;  // 10 km, as the original
 
 void init();
+/** Settings for the UI task. Other tasks use fetchParams(). After changing a
+ *  field call save() or saveSoon(). */
 Settings& get();
-/** Persist the current settings and flag consumers (renderer) to refresh. */
+/** Apply the current settings (consumers refresh) and persist them now. */
 void save();
+/**
+ * Apply now, persist after a short pause. For touch controls that are often
+ * tapped several times in a row (zoom, toggles): one flash write, not one per
+ * tap. loop() writes it; flush() writes it at once (before a restart).
+ */
+void saveSoon();
+/** Call regularly from the UI loop: persists a pending saveSoon(). */
+void loop();
+/** Persist a pending saveSoon() now. */
+void flush();
 /** Restore defaults (keeps touch calibration). */
 void resetToDefaults();
 /** True once after any change; used by the UI to rebuild caches. */
@@ -81,6 +93,17 @@ void rangeNext();
 void rangePrev();
 /** Fetch radius so beyond-ring rim dots have data. */
 float fetchRadiusKm();
+
+/** What the ADS-B fetch task needs, copied consistently (safe from any task). */
+struct FetchParams {
+  double lat;
+  double lon;
+  float radius_km;
+  uint8_t range_idx;
+  uint8_t fetch_s;
+  bool show_ground;
+};
+FetchParams fetchParams();
 
 bool setLocation(double lat, double lon);
 bool setLocationFromStrings(const char* lat, const char* lon);
@@ -94,6 +117,13 @@ void clearTouchCal();
 void formatDistance(char* buf, size_t len, float km, bool short_form = false);
 void formatRangeLabel(char* buf, size_t len, float ring3_km);
 void formatAltitude(char* buf, size_t len, int32_t alt_ft, bool on_ground, bool valid);
+/** Altitude rounded to 100 ft / 10 m (flight levels as usual), for busy views:
+ *  radar tags, traffic list, live page. Steadier than the raw 25 ft steps. */
+void formatAltitudeShort(char* buf, size_t len, int32_t alt_ft, bool on_ground, bool valid);
+/** |vertical rate| up to this counts as level flight. */
+constexpr int kLevelFpm = 200;
+/** +1 climbing, -1 descending, 0 level. */
+inline int vsTrend(int vrate_fpm) { return vrate_fpm > kLevelFpm ? 1 : vrate_fpm < -kLevelFpm ? -1 : 0; }
 void formatSpeed(char* buf, size_t len, float knots);
 const char* distUnitName();
 const char* themeName(uint8_t theme);

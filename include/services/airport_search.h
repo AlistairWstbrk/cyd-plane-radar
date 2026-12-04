@@ -28,7 +28,7 @@ int run(const char* query, float lat, float lon, Hit* out, int max, int* total);
 
 const Entry& entry(uint16_t idx);
 size_t count();
-inline const char* name(const Entry& e) { return e.text; }
+inline const char* name(const Entry& e) { return data::airport_index::text(e); }
 const char* city(const Entry& e);
 const char* region(const Entry& e);
 float lat(const Entry& e);

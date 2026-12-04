@@ -56,6 +56,11 @@ void drawIconList(Canvas& c, int cx, int cy, uint16_t col) {
   }
 }
 
+void drawTrend(Canvas& c, int x, int cy, int trend, uint16_t col) {
+  if (trend > 0) c.triangle(x + 2, cy - 3, x, cy + 2, x + 4, cy + 2, col);
+  else if (trend < 0) c.triangle(x, cy - 2, x + 4, cy - 2, x + 2, cy + 3, col);
+}
+
 void drawIconSliders(Canvas& c, int cx, int cy, uint16_t col) {
   const int knob[3] = {4, -3, 2};
   for (int i = -1; i <= 1; ++i) {
@@ -84,10 +89,12 @@ int s_drag_accum = 0;
 enum class ListSort : uint8_t { Dist, Alt, Call };
 ListSort s_sort = ListSort::Dist;
 uint8_t s_order[services::adsb::kMaxAircraft];
+int s_order_n = 0;  // entries in s_order (as drawn)
 constexpr Button kSortBtn{232, 3, 82, 24};
 
 void buildOrder() {
   const size_t n = traffic::count();
+  s_order_n = static_cast<int>(n);
   for (size_t i = 0; i < n; ++i) s_order[i] = static_cast<uint8_t>(i);
   if (s_sort == ListSort::Dist) return;
   // insertion sort (n <= 80)
@@ -128,8 +135,8 @@ void listDraw(Canvas& c, void*) {
   c.text("SPD", 248, 41, pal.text_dim, Font::XS, textdatum_t::middle_right);
   c.text("DIST", 308, 41, pal.text_dim, Font::XS, textdatum_t::middle_right);
 
-  buildOrder();
-  const int n = static_cast<int>(traffic::count());
+  if (c.band == 0) buildOrder();  // once per frame
+  const int n = s_order_n;
   if (s_list_first > n - kListRows) s_list_first = n - kListRows;
   if (s_list_first < 0) s_list_first = 0;
   if (n == 0) {
@@ -150,8 +157,9 @@ void listDraw(Canvas& c, void*) {
     c.text(ac.callsign, 8, my, emerg ? pal.alert : pal.text, Font::S, textdatum_t::middle_left);
     c.text(ac.type, 92, my, pal.tag_type, Font::XS, textdatum_t::middle_left);
     char v[16];
-    settings::formatAltitude(v, sizeof(v), ac.alt_ft, ac.on_ground, ac.alt_valid);
+    settings::formatAltitudeShort(v, sizeof(v), ac.alt_ft, ac.on_ground, ac.alt_valid);
     c.text(v, 196, my, pal.tag_alt, Font::XS, textdatum_t::middle_right);
+    if (!ac.on_ground && ac.alt_valid) drawTrend(c, 198, my, settings::vsTrend(ac.vrate_fpm), pal.tag_alt);
     settings::formatSpeed(v, sizeof(v), ac.gs_knots);
     c.text(v, 248, my, pal.text, Font::XS, textdatum_t::middle_right);
     settings::formatDistance(v, sizeof(v), t.dist_km);
@@ -178,7 +186,8 @@ void listTouch(const touch::Event& e) {
   if (e.y >= kListTop) {
     const int r = (e.y - kListTop) / kRowH;
     const int i = s_list_first + r;
-    if (r < kListRows && i < static_cast<int>(traffic::count())) {
+    // s_order is what was drawn; the traffic may have changed size since.
+    if (r < kListRows && i < s_order_n && s_order[i] < traffic::count()) {
       traffic::select(traffic::at(s_order[i]).ac.hex);
       navigate(ScreenId::Radar);
     }
@@ -230,7 +239,7 @@ const char* itemLabel(Item it) {
     case Item::Info: return "DEVICE INFO";
     case Item::Guide: return "USER GUIDE";
     case Item::Calibrate: return "TOUCH";
-    case Item::Invert: return "INVERT COLOURS";
+    case Item::Invert: return "INVERT";
     case Item::Refresh: return "REFRESH";
     case Item::MaxAlt: return "MAX ALTITUDE";
     case Item::Demo: return "DEMO TRAFFIC";
@@ -238,18 +247,26 @@ const char* itemLabel(Item it) {
     case Item::ResetWifi: return "RESET WI-FI";
     case Item::Night: return "NIGHT MODE";
     case Item::NightDim: return "NIGHT DIM";
-    case Item::NightTheme: return "NIGHT COLOURS";
+    case Item::NightTheme: return "NIGHT THEME";
     case Item::Find: return "FIND AIRPORT";
     default: return "";
   }
 }
 
-void itemValue(Item it, char* v, size_t n) {
+/** Writes the tile's value; returns true when it is an "off" state (drawn dimmed). */
+bool itemValue(Item it, char* v, size_t n) {
   const auto& c = settings::get();
-  auto onoff = [&](bool b) { snprintf(v, n, "%s", b ? "On" : "Off"); };
+  bool off = false;
+  auto onoff = [&](bool b) {
+    snprintf(v, n, "%s", b ? "On" : "Off");
+    off = !b;
+  };
   switch (it) {
     case Item::Range: settings::formatRangeLabel(v, n, settings::range().ring3_km); break;
-    case Item::Labels: snprintf(v, n, "%s", c.label_mode == 0 ? "Off" : c.label_mode == 1 ? "Callsign" : "Full"); break;
+    case Item::Labels:
+      snprintf(v, n, "%s", c.label_mode == 0 ? "Off" : c.label_mode == 1 ? "Callsign" : "Full");
+      off = c.label_mode == 0;
+      break;
     case Item::Trails: onoff(c.show_trails); break;
     case Item::Runways: onoff(c.show_runways); break;
     case Item::Ground: onoff(c.show_ground); break;
@@ -263,7 +280,7 @@ void itemValue(Item it, char* v, size_t n) {
     case Item::Alt: snprintf(v, n, "%s", c.alt_units ? "metres" : "feet"); break;
     case Item::Speed: snprintf(v, n, "%s", c.speed_units == 0 ? "knots" : c.speed_units == 1 ? "km/h" : "mph"); break;
     case Item::Alert:
-      if (c.alert_km == 0) snprintf(v, n, "Off"); else settings::formatDistance(v, n, c.alert_km, true);
+      if (c.alert_km == 0) onoff(false); else settings::formatDistance(v, n, c.alert_km, true);
       break;
     case Item::AlertLed: onoff(c.alert_led); break;
     case Item::StatusLed: onoff(c.status_led); break;
@@ -280,22 +297,29 @@ void itemValue(Item it, char* v, size_t n) {
       break;
     case Item::Demo:
       if (services::adsb::simulationCount()) snprintf(v, n, "%u a/c", services::adsb::simulationCount());
-      else snprintf(v, n, "Off");
+      else onoff(false);
       break;
     case Item::Restart: snprintf(v, n, "Reboot"); break;
     case Item::ResetWifi: snprintf(v, n, "Clear all"); break;
     case Item::Night:
-      if (!c.night_mode) snprintf(v, n, "Off");
+      if (!c.night_mode) onoff(false);
       else snprintf(v, n, "%02u-%02u%s", c.night_start_h, c.night_end_h, nightActive() ? " *" : "");
       break;
     case Item::NightDim: snprintf(v, n, "%u%%", c.night_brightness); break;
-    case Item::NightTheme: snprintf(v, n, "%s", c.night_theme ? "Red" : "Unchanged"); break;
+    case Item::NightTheme:
+      snprintf(v, n, "%s", c.night_theme ? "Red" : "Unchanged");
+      off = !c.night_theme;
+      break;
     case Item::Find: snprintf(v, n, "Search"); break;
     default: v[0] = '\0';
   }
+  return off;
 }
 
-void doRestart() { ESP.restart(); }
+void doRestart() {
+  settings::flush();
+  ESP.restart();
+}
 void doResetWifi() { wifiResetCredentialsAndReboot(); }
 
 void activate(Item it) {
@@ -398,7 +422,7 @@ void activate(Item it) {
       return;
     default: return;
   }
-  if (persist) settings::save();
+  if (persist) settings::saveSoon();  // menu toggles are often tapped several times
   requestRedraw();
 }
 
@@ -427,8 +451,9 @@ void menuDraw(Canvas& c, void*) {
     c.roundRect(b.x, b.y, b.w, b.h, 8, pal.panel_line);
     c.text(itemLabel(it), b.x + 8, b.y + 8, pal.text_dim, Font::XS);
     char v[20];
-    itemValue(it, v, sizeof(v));
-    c.text(v, b.x + 8, b.y + b.h - 10, danger ? pal.alert : pal.accent, Font::M, textdatum_t::bottom_left);
+    const bool off = itemValue(it, v, sizeof(v));
+    const uint16_t vcol = danger ? pal.alert : off ? pal.text_dim : pal.accent;
+    c.text(v, b.x + 8, b.y + b.h - 10, vcol, Font::M, textdatum_t::bottom_left);
   }
 }
 
@@ -723,6 +748,15 @@ void lookupTouch(const touch::Event& e) {
 }
 // ------------------------------------------------------------------- info ---
 
+namespace {
+// The web login is shown only after a tap on its row (anyone near the radar
+// could read it otherwise); it is hidden again whenever the screen opens.
+bool s_show_code = false;
+constexpr Button kLoginRow{140, 176, 180, 34};
+}  // namespace
+
+void infoEnter() { s_show_code = false; }
+
 void infoDraw(Canvas& c, void*) {
   c.fill(pal.bg);
   drawHeader(c, "Device info", true);
@@ -736,29 +770,37 @@ void infoDraw(Canvas& c, void*) {
 
   char line[64];
   int y = 36;
-  auto row = [&](const char* k, const char* v) {
+  auto row = [&](const char* k, const char* v, uint16_t vcol) {
     c.text(k, 146, y, pal.text_dim, Font::XS);
-    c.text(v, 146, y + 12, pal.text, Font::XS);
+    c.text(v, 146, y + 12, vcol, Font::XS);
     y += 29;
   };
-  row("WEB", online ? url : "offline");
+  row("WEB", online ? url : "offline", pal.text);
   snprintf(line, sizeof(line), "http://%s", config::kPortalHostUrl);
-  row("MDNS", line);
+  row("MDNS", line, pal.text);
   if (online) snprintf(line, sizeof(line), "%.20s  %d dBm", WiFi.SSID().c_str(), WiFi.RSSI());
   else snprintf(line, sizeof(line), "not connected");
-  row("WI-FI", line);
+  row("WI-FI", line, pal.text);
   const auto st = services::adsb::status();
   snprintf(line, sizeof(line), "%lu ok / %lu err  %ums", static_cast<unsigned long>(st.ok_count),
            static_cast<unsigned long>(st.err_count), st.fetch_ms);
-  row("FEED", line);
+  row("FEED", line, pal.text);
   snprintf(line, sizeof(line), "v%s  heap %uk  up %lum", config::kFirmwareVersion,
            ESP.getFreeHeap() / 1024, millis() / 60000);
-  row("SYSTEM", line);
-  snprintf(line, sizeof(line), "%s / %s", services::device_code::kLoginUser, services::device_code::get());
-  row("WEB LOGIN", line);
-  uint16_t home;
-  if (services::search::nearest(settings::get().lat, settings::get().lon, &home, nullptr)) {
-    snprintf(line, sizeof(line), "Home: %s", services::search::entry(home).ident);
+  row("SYSTEM", line, pal.text);
+  if (s_show_code) {
+    snprintf(line, sizeof(line), "%s / %s", services::device_code::kLoginUser, services::device_code::get());
+    row("WEB LOGIN", line, pal.text);
+  } else {
+    snprintf(line, sizeof(line), "%s / tap to show", services::device_code::kLoginUser);
+    row("WEB LOGIN", line, pal.accent);
+  }
+  // Nearest airport: a scan of the whole built-in list, so once per frame.
+  static uint16_t s_home = 0;
+  static bool s_have_home = false;
+  if (c.band == 0) s_have_home = services::search::nearest(settings::get().lat, settings::get().lon, &s_home, nullptr);
+  if (s_have_home) {
+    snprintf(line, sizeof(line), "Home: %s", services::search::entry(s_home).ident);
     c.text(line, 70, 190, pal.text_dim, Font::XS, textdatum_t::top_center);
   }
   c.text("BOOT: tap = range, hold 3 s = reset", 160, 226, pal.text_dim, Font::XS, textdatum_t::middle_center);
@@ -794,7 +836,13 @@ void guideTouch(const touch::Event& e) {
 }
 
 void infoTouch(const touch::Event& e) {
-  if (e.type == touch::Type::Tap && kBackBtn.hit(e.x, e.y)) navigate(ScreenId::Menu);
+  if (e.type != touch::Type::Tap) return;
+  if (kBackBtn.hit(e.x, e.y)) {
+    navigate(ScreenId::Menu);
+  } else if (kLoginRow.hit(e.x, e.y)) {
+    s_show_code = !s_show_code;
+    requestRedraw();
+  }
 }
 
 // ---------------------------------------------------------------- confirm ---

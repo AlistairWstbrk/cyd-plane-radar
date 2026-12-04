@@ -6,17 +6,25 @@
 
 namespace data::airport_index {
 
-/** kind: bits 0-1 size (0 small, 1 medium, 2 large), bit 2 scheduled service. */
+/**
+ * text_kind: bits 3-31 offset of "Name\0City\0Region" in kText (city may be
+ * empty); bits 0-2 kind: bits 0-1 size (0 small, 1 medium, 2 large), bit 2
+ * scheduled service. 24 bytes per entry, no padding.
+ */
 struct Entry {
   char ident[8];
   char iata[4];
-  uint8_t kind;
   int32_t lat_e5;
   int32_t lon_e5;
-  const char* text;  // "Name\0City\0Region" (city may be empty)
+  uint32_t text_kind;
 };
 
 constexpr size_t kCount = 6029;
+constexpr size_t kTextBytes = 158783;
 extern const Entry kEntries[];  // sorted by ident
+extern const char* const kText;
+
+inline uint8_t kind(const Entry& e) { return static_cast<uint8_t>(e.text_kind & 7u); }
+inline const char* text(const Entry& e) { return kText + (e.text_kind >> 3); }
 
 }  // namespace data::airport_index

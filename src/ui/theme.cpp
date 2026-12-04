@@ -6,6 +6,12 @@ namespace ui {
 
 Palette pal;
 
+namespace {
+// Theme the palette was last built for. Night mode can switch to the red
+// theme on a schedule while settings still name the day theme.
+uint8_t s_applied_theme = settings::kThemeClassic;
+}  // namespace
+
 uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
   return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
@@ -20,6 +26,7 @@ uint16_t blend(uint16_t a, uint16_t b, uint8_t t) {
 }
 
 void themeApply(uint8_t theme) {
+  s_applied_theme = theme;
   Palette& p = pal;
   switch (theme) {
     case settings::kThemeAmber:
@@ -77,7 +84,7 @@ void themeApply(uint8_t theme) {
       p.custom_runway = rgb(110, 20, 10);
       p.panel_bg = rgb(8, 0, 0);
       p.text = rgb(200, 40, 25);
-      p.text_dim = rgb(110, 20, 12);
+      p.text_dim = rgb(150, 34, 22);  // still dim, but readable on black in a dark room
       p.accent = rgb(230, 50, 25);
       p.button = rgb(40, 0, 0);
       p.select = rgb(255, 90, 40);
@@ -104,6 +111,7 @@ void themeApply(uint8_t theme) {
       break;
   }
   p.grid_dim = blend(p.bg, p.grid, 110);
+  p.track_dim = blend(p.bg, p.track, 140);
   p.trail = blend(p.bg, p.aircraft, 120);
   p.sweep = p.grid;
   p.panel_line = blend(p.panel_bg, p.text_dim, 120);
@@ -114,7 +122,9 @@ void themeApply(uint8_t theme) {
 }
 
 uint16_t altitudeColor(int32_t alt_ft, bool on_ground) {
-  if (settings::get().theme == settings::kThemeNight) return pal.aircraft;
+  // The red night palette keeps every aircraft red (dark-adapted eyes), also
+  // when night mode applied it on its schedule.
+  if (s_applied_theme == settings::kThemeNight) return pal.aircraft;
   if (on_ground) return rgb(150, 150, 150);
   // Stops: 0 ft orange, 4k yellow, 10k green, 20k cyan, 30k blue, 40k magenta.
   struct Stop { int32_t ft; uint8_t r, g, b; };

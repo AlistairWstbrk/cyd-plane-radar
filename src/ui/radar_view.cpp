@@ -91,7 +91,7 @@ void drawGrid(Canvas& c) {
 }
 
 void drawSweep(Canvas& c) {
-  const float ang = (millis() % 6000) / 6000.0f * 360.0f;  // bearing
+  const float ang = (c.ms % 6000) / 6000.0f * 360.0f;  // bearing (same for every band)
   const float a = ang - 90.0f;                              // LGFX arc angle
   constexpr int kSlices = 8;
   for (int i = kSlices; i >= 1; --i) {
@@ -103,16 +103,55 @@ void drawSweep(Canvas& c) {
   c.wideLine(kCx, kCy, ex, ey, 0.8f, blend(pal.bg, pal.sweep, 220));
 }
 
+// ---- Per-frame plan -------------------------------------------------------
+// Everything that depends only on the traffic and settings (symbol geometry,
+// speed vectors, trail points, rim dots, label widths, tag layout) is worked
+// out once before the first band. Each band then only issues draw calls, and
+// skips items that do not touch its rows.
+
+constexpr size_t kMaxTargets = services::adsb::kMaxAircraft;
+
+struct SymPlan {
+  int16_t tipx, tipy;   // nose (rim dot centre for targets beyond the ring)
+  int16_t lx, ly, rx, ry;  // tail corners
+  int16_t ex, ey;       // speed vector end (== tip when there is none)
+  int16_t y0, y1;       // rows touched (for band culling)
+  uint16_t col;
+};
+SymPlan s_sym[kMaxTargets];
+
+struct TrailPlan {
+  int16_t x[traffic::kTrailLen], y[traffic::kTrailLen];
+  uint16_t in_mask;     // bit k: point k inside the ring
+  uint8_t n;
+  int16_t y0, y1;
+};
+TrailPlan s_trail[kMaxTargets];
+uint16_t s_trail_col[traffic::kTrailLen + 1][traffic::kTrailLen];  // [n][k]
+uint8_t s_trail_n_built = 0;
+uint16_t s_trail_col_for = 0;  // pal.trail the table was built with
+uint16_t s_trail_bg_for = 0;
+
+int16_t s_label_w[32];
+int s_label_th = 0;
+int s_tag_lh = 0;
+
+inline void growY(int16_t& y0, int16_t& y1, int y) {
+  if (y < y0) y0 = static_cast<int16_t>(y);
+  if (y > y1) y1 = static_cast<int16_t>(y);
+}
+
 void drawOverlay(Canvas& c) {
   for (size_t i = 0; i < traffic::segmentCount(); ++i) {
     const auto& s = traffic::segment(i);
     c.wideLine(s.x0, s.y0, s.x1, s.y1, 1.0f, s.kind ? pal.custom_runway : pal.runway);
   }
+  const int th = s_label_th;
   for (size_t i = 0; i < traffic::labelCount(); ++i) {
     const auto& l = traffic::label(i);
+    if (!c.rows(l.y - th - 1, l.y + 1)) continue;
     const uint16_t col = l.kind ? pal.custom_runway : pal.runway_label;
-    const int tw = c.textWidth(l.text, Font::XS);
-    const int th = c.fontHeight(Font::XS);
+    const int tw = s_label_w[i];
     c.fillRect(l.x - tw / 2 - 2, l.y - th, tw + 4, th, pal.bg);
     c.text(l.text, l.x, l.y, col, Font::XS, textdatum_t::bottom_center);
   }
@@ -130,19 +169,54 @@ void drawLabels(Canvas& c) {
   c.smoothCircle(kCx, kCy, 2, pal.center);
 }
 
-void drawTrail(Canvas& c, const traffic::Target& t) {
+/** Trail colour ramp: oldest point faint, newest bright (depends on the point count). */
+void buildTrailColours() {
+  if (s_trail_n_built && s_trail_col_for == pal.trail && s_trail_bg_for == pal.bg) return;
+  for (int n = 1; n <= static_cast<int>(traffic::kTrailLen); ++n) {
+    for (int k = 0; k < n; ++k) {
+      s_trail_col[n][k] = blend(pal.bg, pal.trail, static_cast<uint8_t>(80 + 175 * (k + 1) / n));
+    }
+  }
+  s_trail_n_built = 1;
+  s_trail_col_for = pal.trail;
+  s_trail_bg_for = pal.bg;
+}
+
+void planTrail(size_t i, const traffic::Target& t) {
+  TrailPlan& p = s_trail[i];
+  p.n = 0;
+  p.in_mask = 0;
   const traffic::Trail* tr = traffic::trail(t.trail_idx);
   if (tr == nullptr || tr->n == 0) return;
-  int px = 0, py = 0;
-  bool have = false;
   const uint8_t n = tr->n;
+  p.n = n;
+  p.y0 = p.y1 = t.sy;
   for (uint8_t k = 0; k < n; ++k) {
     const uint8_t idx = (tr->head + traffic::kTrailLen - n + k) % traffic::kTrailLen;
     int x, y;
     traffic::toScreen(tr->lat[idx], tr->lon[idx], &x, &y);
-    const uint16_t col = blend(pal.bg, pal.trail, static_cast<uint8_t>(80 + 175 * (k + 1) / n));
+    p.x[k] = static_cast<int16_t>(x);
+    p.y[k] = static_cast<int16_t>(y);
     const int dx = x - kCx, dy = y - kCy;
-    const bool in = dx * dx + dy * dy <= kOuterR * kOuterR;
+    if (dx * dx + dy * dy <= kOuterR * kOuterR) {
+      p.in_mask |= static_cast<uint16_t>(1u << k);
+      growY(p.y0, p.y1, y);
+    }
+  }
+  --p.y0;  // 2x2 point marks
+  ++p.y1;
+}
+
+void drawTrail(Canvas& c, size_t i, const traffic::Target& t) {
+  const TrailPlan& p = s_trail[i];
+  if (p.n == 0 || p.in_mask == 0 || !c.rows(p.y0, p.y1)) return;
+  const uint16_t* cols = s_trail_col[p.n];
+  int px = 0, py = 0;
+  bool have = false;
+  for (uint8_t k = 0; k < p.n; ++k) {
+    const int x = p.x[k], y = p.y[k];
+    const uint16_t col = cols[k];
+    const bool in = (p.in_mask >> k) & 1;
     if (have && in) c.line(px, py, x, y, col);
     if (in) c.fillRect(x - 1, y - 1, 2, 2, col);
     px = x;
@@ -152,31 +226,55 @@ void drawTrail(Canvas& c, const traffic::Target& t) {
   if (have) c.line(px, py, t.sx, t.sy, pal.trail);
 }
 
-void drawSymbol(Canvas& c, const traffic::Target& t, bool selected) {
+void planSymbol(size_t i, const traffic::Target& t, bool selected) {
+  SymPlan& p = s_sym[i];
   const auto& ac = t.ac;
-  const uint16_t col = symbolColor(t);
+  p.col = symbolColor(t);
   const float hr = ac.nose_deg * kDegToRad;
   const float sh = sinf(hr), ch = cosf(hr);
   const int tipx = t.sx + static_cast<int>(lroundf(sh * kNoseLen));
   const int tipy = t.sy - static_cast<int>(lroundf(ch * kNoseLen));
+  p.tipx = static_cast<int16_t>(tipx);
+  p.tipy = static_cast<int16_t>(tipy);
 
   // Speed vector from the nose along the ground track, clipped at the ring.
+  int ex = tipx, ey = tipy;
   const int len = speedVectorPx(ac.gs_knots) * (selected ? 2 : 1);
   if (len > 0 && !ac.on_ground) {
     const float tr = ac.track_deg * kDegToRad;
-    int ex = tipx + static_cast<int>(lroundf(sinf(tr) * len));
-    int ey = tipy - static_cast<int>(lroundf(cosf(tr) * len));
+    ex = tipx + static_cast<int>(lroundf(sinf(tr) * len));
+    ey = tipy - static_cast<int>(lroundf(cosf(tr) * len));
     clipToRing(tipx, tipy, &ex, &ey);
-    if (ex != tipx || ey != tipy) c.wideLine(tipx, tipy, ex, ey, 1.0f, pal.track);
   }
+  p.ex = static_cast<int16_t>(ex);
+  p.ey = static_cast<int16_t>(ey);
 
   const int bx = t.sx - static_cast<int>(lroundf(sh * kTailLen));
   const int by = t.sy + static_cast<int>(lroundf(ch * kTailLen));
   const int wx = static_cast<int>(lroundf(ch * kTailHalf));
   const int wy = static_cast<int>(lroundf(sh * kTailHalf));
-  c.triangle(tipx, tipy, bx + wx, by + wy, bx - wx, by - wy, col);
+  p.lx = static_cast<int16_t>(bx + wx);
+  p.ly = static_cast<int16_t>(by + wy);
+  p.rx = static_cast<int16_t>(bx - wx);
+  p.ry = static_cast<int16_t>(by - wy);
 
-  if (isEmergency(ac) && (millis() / 400) % 2 == 0) c.circle(t.sx, t.sy, 13, pal.alert);
+  // Rows touched: symbol, vector (+ line width) and the 13 px highlight ring.
+  p.y0 = static_cast<int16_t>(t.sy - 14);
+  p.y1 = static_cast<int16_t>(t.sy + 14);
+  growY(p.y0, p.y1, tipy);
+  growY(p.y0, p.y1, ey - 2);
+  growY(p.y0, p.y1, ey + 2);
+  growY(p.y0, p.y1, p.ly);
+  growY(p.y0, p.y1, p.ry);
+}
+
+void drawSymbol(Canvas& c, const SymPlan& p, const traffic::Target& t, bool selected) {
+  if (!c.rows(p.y0, p.y1)) return;
+  if (p.ex != p.tipx || p.ey != p.tipy)
+    c.wideLine(p.tipx, p.tipy, p.ex, p.ey, 1.0f, selected ? pal.track : pal.track_dim);
+  c.triangle(p.tipx, p.tipy, p.lx, p.ly, p.rx, p.ry, p.col);
+
+  if (isEmergency(t.ac) && (c.ms / 400) % 2 == 0) c.circle(t.sx, t.sy, 13, pal.alert);
   if (selected) {
     c.circle(t.sx, t.sy, 12, pal.select);
     c.circle(t.sx, t.sy, 13, pal.select);
@@ -196,14 +294,30 @@ struct TagBox {
 struct TagPlan {
   int16_t idx;     // target index
   int16_t x, y;    // text anchor
-  uint8_t lines;   // 0 = hidden
+  int16_t w_call;  // line 1 width
+  int16_t w_alt;   // line 2: altitude text, then trend arrow, then type
+  int16_t w_type;
+  int8_t trend;    // +1 climbing, -1 descending, 0 level
+  uint8_t lines;   // 0 = hidden, 1 = callsign, 2 = callsign + altitude/type
   bool right;      // text to the right of the symbol
   bool selected;
 };
 
+constexpr int kTypeGap = 4;  // between altitude (+ arrow) and type on line 2
+
+/** Width of line 2: "6600ft^ B738". */
+int line2Width(const TagPlan& p) {
+  int w = p.w_alt;
+  if (p.trend) w += kTrendGap + kTrendW;
+  if (p.w_type) w += kTypeGap + p.w_type;
+  return w;
+}
+
 TagPlan s_tags[services::adsb::kMaxAircraft];
 size_t s_tag_count = 0;
-TagBox s_boxes[services::adsb::kMaxAircraft + 4];
+// Obstacles: range label, centre dot, 4 compass letters, airport labels (up to
+// 32), then each placed tag.
+TagBox s_boxes[6 + 32 + services::adsb::kMaxAircraft];
 size_t s_box_count = 0;
 
 bool overlaps(const TagBox& a) {
@@ -224,15 +338,37 @@ void planTags(Canvas& c) {
   s_box_count = 0;
   const auto& cfg = settings::get();
   const int sel = traffic::selectedIndex();
-  const int lh = c.fontHeight(Font::XS) - 2;
+  const int lh = s_tag_lh;
   const size_t n = traffic::count();
 
-  // Reserve the range label and the centre dot so tags avoid them.
+  // Reserve the range label so tags avoid it.
   char lbl[16];
   settings::formatRangeLabel(lbl, sizeof(lbl), settings::range().ring3_km);
   const int lw = c.textWidth(lbl, Font::XS);
   s_boxes[s_box_count++] = TagBox{static_cast<int16_t>(kCx + kOuterR - 5 - lw), static_cast<int16_t>(kCy - 3 - lh),
                                   static_cast<int16_t>(lw), static_cast<int16_t>(lh)};
+  // The centre dot (the radar's own position) and the compass letters (see drawLabels).
+  s_boxes[s_box_count++] = TagBox{static_cast<int16_t>(kCx - 4), static_cast<int16_t>(kCy - 4), 8, 8};
+  {
+    const int ch = c.fontHeight(Font::S);
+    const int cw = c.textWidth("W", Font::S);  // widest of N/E/S/W
+    s_boxes[s_box_count++] = TagBox{static_cast<int16_t>(kCx - cw / 2 - 1), 0, static_cast<int16_t>(cw + 2),
+                                    static_cast<int16_t>(ch)};
+    s_boxes[s_box_count++] = TagBox{static_cast<int16_t>(kCx - cw / 2 - 1), static_cast<int16_t>(240 - ch),
+                                    static_cast<int16_t>(cw + 2), static_cast<int16_t>(ch)};
+    s_boxes[s_box_count++] = TagBox{0, static_cast<int16_t>(kCy - ch / 2), static_cast<int16_t>(cw + 3),
+                                    static_cast<int16_t>(ch)};
+    s_boxes[s_box_count++] = TagBox{static_cast<int16_t>(237 - cw - 1), static_cast<int16_t>(kCy - ch / 2),
+                                    static_cast<int16_t>(cw + 3), static_cast<int16_t>(ch)};
+  }
+  // And the airport labels, so tags do not hide them.
+  const size_t nl = traffic::labelCount();
+  for (size_t i = 0; i < nl && i < sizeof(s_label_w) / sizeof(s_label_w[0]); ++i) {
+    const auto& l = traffic::label(i);
+    s_boxes[s_box_count++] = TagBox{static_cast<int16_t>(l.x - s_label_w[i] / 2 - 2),
+                                    static_cast<int16_t>(l.y - s_label_th),
+                                    static_cast<int16_t>(s_label_w[i] + 4), static_cast<int16_t>(s_label_th)};
+  }
 
   int order[services::adsb::kMaxAircraft];
   size_t m = 0;
@@ -263,23 +399,26 @@ void planTags(Canvas& c) {
     const auto& t = traffic::at(i);
     const bool selected = i == sel;
     const uint8_t mode = selected ? settings::kLabelsFull : cfg.label_mode;
-    TagPlan plan{static_cast<int16_t>(i), 0, 0, 0, true, selected};
+    TagPlan plan{};
+    plan.idx = static_cast<int16_t>(i);
+    plan.right = true;
+    plan.selected = selected;
     if (mode != settings::kLabelsOff) {
       char alt[12];
-      settings::formatAltitude(alt, sizeof(alt), t.ac.alt_ft, t.ac.on_ground, t.ac.alt_valid);
-      int w_call = c.textWidth(t.ac.callsign, Font::XS);
-      int w_full = w_call;
-      const int wt = c.textWidth(t.ac.type, Font::XS), wa = c.textWidth(alt, Font::XS);
-      if (wt > w_full) w_full = wt;
-      if (wa > w_full) w_full = wa;
-      const uint8_t full_lines = mode == settings::kLabelsFull ? (t.ac.type[0] ? 3 : 2) : 1;
+      settings::formatAltitudeShort(alt, sizeof(alt), t.ac.alt_ft, t.ac.on_ground, t.ac.alt_valid);
+      plan.w_call = static_cast<int16_t>(c.textWidth(t.ac.callsign, Font::XS));
+      plan.w_alt = static_cast<int16_t>(c.textWidth(alt, Font::XS));
+      plan.w_type = static_cast<int16_t>(t.ac.type[0] ? c.textWidth(t.ac.type, Font::XS) : 0);
+      plan.trend = static_cast<int8_t>(t.ac.on_ground || !t.ac.alt_valid ? 0 : settings::vsTrend(t.ac.vrate_fpm));
+      const int w_full = plan.w_call > line2Width(plan) ? plan.w_call : line2Width(plan);
+      const uint8_t full_lines = mode == settings::kLabelsFull ? 2 : 1;
       const bool pref_right = t.sx < kCx;
       bool placed = false;
       for (int attempt = 0; attempt < 4 && !placed; ++attempt) {
         const uint8_t lines = attempt < 2 ? full_lines : 1;
         if (attempt >= 2 && full_lines == 1) break;
         const bool right = (attempt % 2 == 0) ? pref_right : !pref_right;
-        const int w = lines == 1 ? w_call : w_full;
+        const int w = lines == 1 ? plan.w_call : w_full;
         const int h = lines * lh;
         const int x = right ? t.sx + 9 : t.sx - 9;
         const int top = t.sy - h / 2;
@@ -301,41 +440,70 @@ void planTags(Canvas& c) {
 
 void drawTagPlan(Canvas& c, const TagPlan& p) {
   if (p.lines == 0) return;
-  const auto& ac = traffic::at(p.idx).ac;
-  const int lh = c.fontHeight(Font::XS) - 2;
+  const int lh = s_tag_lh;
   if (!c.rows(p.y - 2, p.y + p.lines * lh + 2)) return;
-  const textdatum_t d = p.right ? textdatum_t::top_left : textdatum_t::top_right;
-  char alt[12];
-  settings::formatAltitude(alt, sizeof(alt), ac.alt_ft, ac.on_ground, ac.alt_valid);
+  const auto& ac = traffic::at(p.idx).ac;
+  const int w2 = p.lines == 2 ? line2Width(p) : 0;
   if (p.selected) {
-    int w = c.textWidth(ac.callsign, Font::XS);
-    const int w2 = c.textWidth(alt, Font::XS);
-    const int w3 = c.textWidth(ac.type, Font::XS);
-    if (w2 > w) w = w2;
-    if (w3 > w) w = w3;
+    const int w = p.w_call > w2 ? p.w_call : w2;
     const int bx = p.right ? p.x - 2 : p.x - w - 2;
     c.fillRect(bx, p.y - 1, w + 4, p.lines * lh + 2, blend(pal.bg, pal.select, 40));
   }
-  int y = p.y;
-  c.text(ac.callsign, p.x, y, isEmergency(ac) ? pal.alert : pal.tag_call, Font::XS, d);
+  // Line 1: callsign, bright.
+  c.text(ac.callsign, p.x, p.y, isEmergency(ac) ? pal.alert : pal.tag_call, Font::XS,
+         p.right ? textdatum_t::top_left : textdatum_t::top_right);
   if (p.lines == 1) return;
-  y += lh;
-  if (ac.type[0] && p.lines == 3) {
-    c.text(ac.type, p.x, y, pal.tag_type, Font::XS, d);
-    y += lh;
+  // Line 2, left to right: altitude, climb/descend arrow, type (dim).
+  char alt[12];
+  settings::formatAltitudeShort(alt, sizeof(alt), ac.alt_ft, ac.on_ground, ac.alt_valid);
+  const int y = p.y + lh;
+  int x = p.right ? p.x : p.x - w2;
+  c.text(alt, x, y, pal.tag_alt, Font::XS);
+  x += p.w_alt;
+  if (p.trend) {
+    drawTrend(c, x + kTrendGap, y + lh / 2 + 1, p.trend, pal.tag_alt);
+    x += kTrendGap + kTrendW;
   }
-  c.text(alt, p.x, y, pal.tag_alt, Font::XS, d);
+  if (p.w_type) c.text(ac.type, x + kTypeGap, y, pal.text_dim, Font::XS);
 }
 
-void drawRimDot(Canvas& c, const traffic::Target& t) {
+void planRimDot(size_t i, const traffic::Target& t) {
+  SymPlan& p = s_sym[i];
   const float a = t.brg_deg * kDegToRad;
-  const int x = kCx + static_cast<int>(lroundf(sinf(a) * kRimR));
-  const int y = kCy - static_cast<int>(lroundf(cosf(a) * kRimR));
-  c.smoothCircle(x, y, 3, symbolColor(t));
+  p.tipx = static_cast<int16_t>(kCx + static_cast<int>(lroundf(sinf(a) * kRimR)));
+  p.tipy = static_cast<int16_t>(kCy - static_cast<int>(lroundf(cosf(a) * kRimR)));
+  p.col = symbolColor(t);
+}
+
+void drawRimDot(Canvas& c, const SymPlan& p) { c.smoothCircle(p.tipx, p.tipy, 3, p.col); }
+
+/** Work out the frame once (called for the first band, before drawing). */
+void planFrame(Canvas& c) {
+  const auto& cfg = settings::get();
+  s_label_th = c.fontHeight(Font::XS);
+  s_tag_lh = s_label_th - 2;
+  const size_t nl = traffic::labelCount();
+  for (size_t i = 0; i < nl && i < sizeof(s_label_w) / sizeof(s_label_w[0]); ++i) {
+    s_label_w[i] = static_cast<int16_t>(c.textWidth(traffic::label(i).text, Font::XS));
+  }
+  const int sel = traffic::selectedIndex();
+  const size_t n = traffic::count();
+  if (cfg.show_trails) buildTrailColours();
+  for (size_t i = 0; i < n; ++i) {
+    const auto& t = traffic::at(i);
+    if (!t.inside) {
+      planRimDot(i, t);
+      continue;
+    }
+    planSymbol(i, t, static_cast<int>(i) == sel);
+    if (cfg.show_trails) planTrail(i, t);
+  }
+  planTags(c);
 }
 
 void drawRadar(Canvas& c) {
   const auto& cfg = settings::get();
+  if (c.band == 0) planFrame(c);
   c.fillRect(0, c.oy, kPanelX, c.h, pal.bg);
   if (cfg.sweep) drawSweep(c);
   drawGrid(c);
@@ -348,19 +516,18 @@ void drawRadar(Canvas& c) {
   if (cfg.show_trails) {
     for (size_t i = n; i-- > 0;) {
       const auto& t = traffic::at(i);
-      if (t.inside) drawTrail(c, t);
+      if (t.inside) drawTrail(c, i, t);
     }
   }
   for (size_t i = n; i-- > 0;) {
     const auto& t = traffic::at(i);
     if (!t.inside) {
-      drawRimDot(c, t);
+      drawRimDot(c, s_sym[i]);
     } else if (static_cast<int>(i) != sel) {
-      drawSymbol(c, t, false);
+      drawSymbol(c, s_sym[i], t, false);
     }
   }
-  if (c.band == 0) planTags(c);
-  if (sel >= 0 && traffic::at(sel).inside) drawSymbol(c, traffic::at(sel), true);
+  if (sel >= 0 && traffic::at(sel).inside) drawSymbol(c, s_sym[sel], traffic::at(sel), true);
   // Lowest priority first so the important tags end on top.
   for (size_t k = s_tag_count; k-- > 0;) drawTagPlan(c, s_tags[k]);
 }
@@ -377,25 +544,27 @@ void drawPanel(Canvas& c, bool online) {
 
   // Clock
   char buf[24];
-  struct tm tmv;
-  const bool synced = getLocalTime(&tmv, 0) && tmv.tm_year > 120;
-  if (synced) {
-    if (cfg.clock_24h) {
-      strftime(buf, sizeof(buf), "%H:%M", &tmv);
+  if (c.rows(0, 30)) {
+    struct tm tmv;
+    const bool synced = getLocalTime(&tmv, 0) && tmv.tm_year > 120;
+    if (synced) {
+      if (cfg.clock_24h) {
+        strftime(buf, sizeof(buf), "%H:%M", &tmv);
+      } else {
+        int h = tmv.tm_hour % 12;
+        if (h == 0) h = 12;
+        snprintf(buf, sizeof(buf), "%d:%02d", h, tmv.tm_min);
+      }
     } else {
-      int h = tmv.tm_hour % 12;
-      if (h == 0) h = 12;
-      snprintf(buf, sizeof(buf), "%d:%02d", h, tmv.tm_min);
+      strcpy(buf, "--:--");
     }
-  } else {
-    strcpy(buf, "--:--");
+    c.text(buf, 280, 3, pal.text, Font::L, textdatum_t::top_center);
   }
-  c.text(buf, 280, 3, pal.text, Font::L, textdatum_t::top_center);
 
   // Feed status + count
   const auto st = services::adsb::status();
   const bool sim = services::adsb::simulationCount() > 0;
-  const bool fresh = st.last_ok_ms != 0 && millis() - st.last_ok_ms < config::kFeedStaleMs;
+  const bool fresh = st.last_ok_ms != 0 && c.ms - st.last_ok_ms < config::kFeedStaleMs;
   uint16_t dot = pal.alert;
   const char* state = "OFFLINE";
   if (sim) { dot = pal.accent; state = "SIM"; }
@@ -408,52 +577,57 @@ void drawPanel(Canvas& c, bool online) {
   c.text(buf, 316, 37, pal.text, Font::S, textdatum_t::middle_right);
   c.hline(kPanelX + 4, 47, kPanelW - 8, pal.panel_line);
 
-  // Card: selected or nearest
-  int idx = traffic::selectedIndex();
-  const bool selected = idx >= 0;
-  if (!selected && traffic::count() > 0) idx = 0;
-  if (idx < 0) {
-    // Say why the scope is empty: no Wi-Fi, no data yet, feed down, or quiet sky.
-    const char* l1 = "NO TRAFFIC";
-    const char* l2 = nullptr;
-    if (!sim && !online) { l1 = "NO WI-FI"; l2 = "reconnecting..."; }
-    else if (!sim && st.last_ok_ms == 0) { l1 = "WAITING"; l2 = "for first data"; }
-    else if (!sim && !fresh) { l1 = "FEED DOWN"; l2 = "retrying..."; }
-    c.text(l1, 280, 60, (l2 && l1[0] != 'W') ? pal.warn : pal.text_dim, Font::XS, textdatum_t::top_center);
-    char r[16];
-    settings::formatDistance(r, sizeof(r), settings::fetchRadiusKm(), true);
-    snprintf(buf, sizeof(buf), "within %s", r);
-    c.text(l2 ? l2 : buf, 280, 76, pal.text_dim, Font::XS, textdatum_t::top_center);
-  } else {
-    const auto& t = traffic::at(idx);
-    const auto& ac = t.ac;
-    const bool emerg = isEmergency(ac);
-    const bool prox = cfg.alert_km > 0 && t.dist_km <= cfg.alert_km && !ac.on_ground;
-    const char* title = emerg ? "EMERGENCY" : prox ? "PROXIMITY" : selected ? "SELECTED" : "NEAREST";
-    const uint16_t tcol = (emerg || prox) ? pal.alert : (selected ? pal.select : pal.accent);
-    if (emerg || prox) c.fillRect(kPanelX + 3, 50, kPanelW - 6, 13, blend(pal.panel_bg, pal.alert, 60));
-    c.text(title, 280, 51, tcol, Font::XS, textdatum_t::top_center);
-    c.text(">", 314, 51, pal.text_dim, Font::XS, textdatum_t::top_right);
-    c.text(ac.callsign, 280, 64, pal.text, Font::M, textdatum_t::top_center);
-    snprintf(buf, sizeof(buf), "%s %s", ac.type[0] ? ac.type : "", ac.reg);
-    c.text(buf, 280, 80, pal.text_dim, Font::XS, textdatum_t::top_center);
+  // Card: selected or nearest (rows 48..170; skipped by the other bands)
+  if (c.rows(48, 170)) {
+    int idx = traffic::selectedIndex();
+    const bool selected = idx >= 0;
+    if (!selected && traffic::count() > 0) idx = 0;
+    if (idx < 0) {
+      // Say why the scope is empty: no Wi-Fi, no data yet, feed down, or quiet sky.
+      const char* l1 = "NO TRAFFIC";
+      const char* l2 = nullptr;
+      if (!sim && !online) { l1 = "NO WI-FI"; l2 = "retrying..."; }  // must fit the 80 px panel
+      else if (!sim && st.last_ok_ms == 0) { l1 = "WAITING"; l2 = "for first data"; }
+      else if (!sim && !fresh) { l1 = "FEED DOWN"; l2 = "retrying..."; }
+      c.text(l1, 280, 60, (l2 && l1[0] != 'W') ? pal.warn : pal.text_dim, Font::XS, textdatum_t::top_center);
+      char r[16];
+      settings::formatDistance(r, sizeof(r), settings::fetchRadiusKm(), true);
+      snprintf(buf, sizeof(buf), "within %s", r);
+      c.text(l2 ? l2 : buf, 280, 76, pal.text_dim, Font::XS, textdatum_t::top_center);
+    } else {
+      const auto& t = traffic::at(idx);
+      const auto& ac = t.ac;
+      const bool emerg = isEmergency(ac);
+      const bool prox = cfg.alert_km > 0 && t.dist_km <= cfg.alert_km && !ac.on_ground;
+      const char* title = emerg ? "EMERGENCY" : prox ? "PROXIMITY" : selected ? "SELECTED" : "NEAREST";
+      const uint16_t tcol = (emerg || prox) ? pal.alert : (selected ? pal.select : pal.accent);
+      if (emerg || prox) c.fillRect(kPanelX + 3, 50, kPanelW - 6, 13, blend(pal.panel_bg, pal.alert, 60));
+      // Title centred left of a small drawn chevron, so long titles (PROXIMITY,
+      // EMERGENCY) do not run into it.
+      c.text(title, 277, 51, tcol, Font::XS, textdatum_t::top_center);
+      c.line(312, 53, 315, 56, pal.text_dim);
+      c.line(315, 56, 312, 59, pal.text_dim);
+      c.text(ac.callsign, 280, 64, pal.text, Font::M, textdatum_t::top_center);
+      snprintf(buf, sizeof(buf), "%s %s", ac.type[0] ? ac.type : "", ac.reg);
+      c.text(buf, 280, 80, pal.text_dim, Font::XS, textdatum_t::top_center);
 
-    char v[16];
-    settings::formatAltitude(v, sizeof(v), ac.alt_ft, ac.on_ground, ac.alt_valid);
-    panelRow(c, 95, "ALT", v, pal.tag_alt);
-    if (ac.vrate_fpm > 200) snprintf(v, sizeof(v), "+%d", ac.vrate_fpm);
-    else if (ac.vrate_fpm < -200) snprintf(v, sizeof(v), "%d", ac.vrate_fpm);
-    else strcpy(v, "level");
-    panelRow(c, 107, "V/S", v, pal.text);
-    settings::formatSpeed(v, sizeof(v), ac.gs_knots);
-    panelRow(c, 119, "SPD", v, pal.text);
-    snprintf(v, sizeof(v), "%03d", static_cast<int>(lroundf(ac.track_deg)) % 360);
-    panelRow(c, 131, "TRK", v, pal.text);
-    settings::formatDistance(v, sizeof(v), t.dist_km);
-    panelRow(c, 143, "DST", v, pal.text);
-    snprintf(v, sizeof(v), "%03d", static_cast<int>(lroundf(t.brg_deg)) % 360);
-    panelRow(c, 155, ac.squawk[0] ? "SQK" : "BRG", ac.squawk[0] ? ac.squawk : v,
-             emerg ? pal.alert : pal.text);
+      char v[16];
+      settings::formatAltitude(v, sizeof(v), ac.alt_ft, ac.on_ground, ac.alt_valid);
+      panelRow(c, 95, "ALT", v, pal.tag_alt);
+      if (ac.vrate_fpm > 200) snprintf(v, sizeof(v), "+%d", ac.vrate_fpm);
+      else if (ac.vrate_fpm < -200) snprintf(v, sizeof(v), "%d", ac.vrate_fpm);
+      else strcpy(v, "level");
+      panelRow(c, 107, "V/S", v, pal.text);
+      settings::formatSpeed(v, sizeof(v), ac.gs_knots);
+      panelRow(c, 119, "SPD", v, pal.text);
+      snprintf(v, sizeof(v), "%03d", static_cast<int>(lroundf(ac.track_deg)) % 360);
+      panelRow(c, 131, "TRK", v, pal.text);
+      settings::formatDistance(v, sizeof(v), t.dist_km);
+      panelRow(c, 143, "DST", v, pal.text);
+      snprintf(v, sizeof(v), "%03d", static_cast<int>(lroundf(t.brg_deg)) % 360);
+      panelRow(c, 155, ac.squawk[0] ? "SQK" : "BRG", ac.squawk[0] ? ac.squawk : v,
+               emerg ? pal.alert : pal.text);
+    }
   }
 
   drawButton(c, kZoomOut, "-", BtnStyle::Normal, Font::L);
@@ -480,7 +654,7 @@ void radarTouch(const touch::Event& e) {
     // Long-press the radar: toggle labels quickly.
     auto& cfg = settings::get();
     cfg.label_mode = (cfg.label_mode + 1) % 3;
-    settings::save();
+    settings::saveSoon();
     requestRedraw();
     return;
   }

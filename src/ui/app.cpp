@@ -114,6 +114,7 @@ void navigate(ScreenId id) {
   if (id == ScreenId::List) listEnter();
   if (id == ScreenId::Menu) menuEnter();
   if (id == ScreenId::Airports) airportsEnter();
+  if (id == ScreenId::Info) infoEnter();
   if (id == ScreenId::List || id == ScreenId::Radar) traffic::update();
   s_screen = id;
   s_dirty = true;
@@ -129,6 +130,7 @@ void onBootTap() {
 void appLoop(bool online) {
   const auto& cfg = settings::get();
   const unsigned long now = millis();
+  settings::loop();  // deferred settings write (saveSoon)
   if (now - s_night_checked >= 10000 || s_night_checked == 0) {
     s_night_checked = now;
     s_night = computeNight();

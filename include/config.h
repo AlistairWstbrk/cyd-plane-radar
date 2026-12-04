@@ -6,7 +6,7 @@
 
 namespace config {
 
-constexpr char kFirmwareVersion[] = "1.1.0-cyd";
+constexpr char kFirmwareVersion[] = "1.2.0-cyd";
 
 /** Full user guide (PDF). Shown as a QR code under Settings > User guide. */
 constexpr char kGuideUrl[] = "https://github.com/AlistairWstbrk/cyd-plane-radar/blob/main/docs/guide.pdf";
@@ -20,7 +20,11 @@ constexpr char kPortalHostUrl[] = "plane-radar.local";
 
 constexpr unsigned long kWifiConnectAttemptMs = 15000;
 constexpr uint8_t kWifiConnectAttempts = 3;
-constexpr unsigned long kWifiPortalTimeoutSec = 0;  // 0 = no timeout
+constexpr unsigned long kWifiPortalTimeoutSec = 0;  // 0 = no timeout (no saved network)
+/** With a saved network that did not answer (router still booting after a
+ *  power cut, say), the setup portal gives up after this long with nobody on
+ *  it and the radar keeps retrying that network in the background. */
+constexpr unsigned long kWifiPortalRetrySec = 300;
 constexpr unsigned long kWifiConnectingFrameMs = 40;
 constexpr unsigned long kWifiDownGraceMs = 4000;
 constexpr unsigned long kWifiReconnectIntervalMs = 15000;
