@@ -5,6 +5,8 @@
 .vscode/ipch
 sim/obj/
 sim/*.exe
+sim/plane_radar_sim
+sim/*_out/
 sim/sim_out/
 sim/sim_fs/
 sim/sim_data/

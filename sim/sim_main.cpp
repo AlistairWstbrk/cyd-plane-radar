@@ -440,7 +440,9 @@ void testScreens() {
   std::printf("\n== Screens and themes ==\n");
   auto& c = settings::get();
   c.lat = 52.3676; c.lon = 4.9041; c.range_idx = 3; c.show_trails = true; c.label_mode = 2;
-  c.theme = 0; c.alert_km = 5;
+  // 7 km: the alert ring falls between grid rings (5 km would sit on ring 1 at this range
+  // and vanish in the black-and-white guide), and inside the nearest aircraft (no alert).
+  c.theme = 0; c.alert_km = 7;
   settings::save();
   services::adsb::setSimulation(22);
   simStep(40);  // build trails
@@ -476,6 +478,26 @@ void testScreens() {
   ui::navigate(ui::ScreenId::Info);
   redraw();
   savePng("60_info");
+  {
+    // The web login row is hidden until tapped; a second tap hides it again.
+    auto rowPixels = [] {
+      std::vector<uint8_t> px(170 * 14 * 3);
+      tft.readRectRGB(146, 192, 170, 14, px.data());
+      return px;
+    };
+    const auto hidden = rowPixels();
+    tap(220, 193);
+    const auto shown = rowPixels();
+    tap(220, 193);
+    const auto hidden_again = rowPixels();
+    check(hidden != shown && hidden == hidden_again, "info: tap WEB LOGIN shows the code, tap again hides it");
+    tap(220, 193);
+    savePng("60b_info_code");
+    ui::navigate(ui::ScreenId::Menu);
+    ui::navigate(ui::ScreenId::Info);
+    redraw();
+    check(rowPixels() == hidden, "info: code hidden again after leaving the screen");
+  }
   ui::navigate(ui::ScreenId::Guide);
   redraw();
   savePng("62_guide");
@@ -618,6 +640,15 @@ void testDetailAndNight() {
   check(ui::nightActive(), "night window 14-15 active at 14:xx");
   check(ui::pal.bg == ui::rgb(0, 0, 0) || ui::pal.aircraft != 0, "night palette applied");
   savePng("30_night_mode");
+  // Night mode switched to the red theme on its schedule (settings still say
+  // Classic): altitude colours must not bring back the colour ramp.
+  c.alt_colors = true;
+  settings::save();
+  redraw();
+  check(ui::altitudeColor(5000, false) == ui::pal.aircraft && ui::altitudeColor(35000, false) == ui::pal.aircraft,
+        "scheduled night theme keeps aircraft red with altitude colours on");
+  c.alt_colors = false;
+  settings::save();
   c.night_start_h = 22; c.night_end_h = 7;  // wraps midnight: 14:xx is outside
   settings::save();
   run(60, 200);

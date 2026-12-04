@@ -32,5 +32,9 @@ class LittleFSSim {
   File open(const char* p, const char* mode) {
     return File(fopen(path(p).c_str(), mode[0] == 'w' ? "wb" : "rb"));
   }
+  bool rename(const char* from, const char* to) {
+    return std::rename(path(from).c_str(), path(to).c_str()) == 0;
+  }
+  bool remove(const char* p) { return std::remove(path(p).c_str()) == 0; }
 };
 extern LittleFSSim LittleFS;
