@@ -62,8 +62,9 @@ int tokenScore(const Entry& e, const char* tok) {
 }
 
 int sizeBonus(const Entry& e) {
-  int b = (e.kind & 3) == 2 ? 40 : (e.kind & 3) == 1 ? 15 : 0;
-  if (e.kind & 4) b += 20;
+  const uint8_t k = data::airport_index::kind(e);
+  int b = (k & 3) == 2 ? 40 : (k & 3) == 1 ? 15 : 0;
+  if (k & 4) b += 20;
   return b;
 }
 
@@ -87,7 +88,10 @@ void insertHit(Hit* out, int* n, int max, const Hit& h) {
 
 const Entry& entry(uint16_t idx) { return kEntries[idx < kCount ? idx : 0]; }
 size_t count() { return kCount; }
-const char* city(const Entry& e) { return e.text + strlen(e.text) + 1; }
+const char* city(const Entry& e) {
+  const char* n = name(e);
+  return n + strlen(n) + 1;
+}
 const char* region(const Entry& e) {
   const char* c = city(e);
   return c + strlen(c) + 1;

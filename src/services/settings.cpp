@@ -4,6 +4,7 @@
 
 #include <Arduino.h>
 #include <Preferences.h>
+#include <freertos/FreeRTOS.h>
 
 #include <cmath>
 #include <cstdio>
@@ -24,8 +25,18 @@ constexpr size_t kV3DataEnd = offsetof(Settings, tz) + sizeof(Settings::tz);
 constexpr float kKmPerMile = 1.609344f;
 constexpr float kKmPerNm = 1.852f;
 
+constexpr unsigned long kSaveDelayMs = 1500;
+
 Settings s_cfg;
 volatile bool s_changed = true;
+bool s_save_pending = false;
+unsigned long s_save_due_ms = 0;
+
+// Copy of the fetch parameters for the ADS-B task (runs on the other core).
+// A double is written as two 32-bit halves, so reading s_cfg.lat there while
+// the UI changes it could see half of each value.
+portMUX_TYPE s_fetch_mux = portMUX_INITIALIZER_UNLOCKED;
+FetchParams s_fetch = {};
 
 void defaults(Settings& c) {
   memset(&c, 0, sizeof(c));
@@ -86,6 +97,37 @@ void sanitize(Settings& c) {
   if (c.night_brightness < 5 || c.night_brightness > 100) c.night_brightness = 10;
 }
 
+float radiusFor(uint8_t range_idx) {
+  // Screen corner of the radar half (120 px from centre at 106 px outer ring),
+  // with a small margin so rim dots appear before aircraft enter the ring.
+  return kRangePresets[range_idx].outer_km * 1.25f;
+}
+
+/** Publish the current settings to consumers (UI caches, fetch task). */
+void apply() {
+  sanitize(s_cfg);
+  FetchParams f;
+  f.lat = s_cfg.lat;
+  f.lon = s_cfg.lon;
+  f.radius_km = radiusFor(s_cfg.range_idx);
+  f.range_idx = s_cfg.range_idx;
+  f.fetch_s = s_cfg.fetch_s;
+  f.show_ground = s_cfg.show_ground;
+  portENTER_CRITICAL(&s_fetch_mux);
+  s_fetch = f;
+  portEXIT_CRITICAL(&s_fetch_mux);
+  s_changed = true;
+}
+
+void persist() {
+  s_save_pending = false;
+  Preferences p;
+  if (p.begin(kNs, false)) {
+    p.putBytes(kKeyBlob, &s_cfg, sizeof(s_cfg));
+    p.end();
+  }
+}
+
 }  // namespace
 
 void init() {
@@ -111,30 +153,46 @@ void init() {
     }
     p.end();
   }
-  sanitize(s_cfg);
-  s_changed = true;
+  apply();
 }
 
 Settings& get() { return s_cfg; }
 
 void save() {
-  sanitize(s_cfg);
-  Preferences p;
-  if (p.begin(kNs, false)) {
-    p.putBytes(kKeyBlob, &s_cfg, sizeof(s_cfg));
-    p.end();
-  }
-  s_changed = true;
+  apply();
+  persist();
+}
+
+void saveSoon() {
+  apply();
+  s_save_pending = true;
+  s_save_due_ms = millis() + kSaveDelayMs;
+}
+
+void loop() {
+  if (s_save_pending && static_cast<long>(millis() - s_save_due_ms) >= 0) persist();
+}
+
+void flush() {
+  if (s_save_pending) persist();
+}
+
+FetchParams fetchParams() {
+  portENTER_CRITICAL(&s_fetch_mux);
+  const FetchParams f = s_fetch;
+  portEXIT_CRITICAL(&s_fetch_mux);
+  return f;
 }
 
 void resetToDefaults() {
   defaults(s_cfg);
+  s_save_pending = false;
   Preferences p;
   if (p.begin(kNs, false)) {
     p.remove(kKeyBlob);
     p.end();
   }
-  s_changed = true;
+  apply();
 }
 
 bool consumeChanged() {
@@ -149,19 +207,15 @@ const RangePreset& range() { return kRangePresets[s_cfg.range_idx]; }
 
 void rangeNext() {
   s_cfg.range_idx = static_cast<uint8_t>((s_cfg.range_idx + 1) % kRangeCount);
-  save();
+  saveSoon();
 }
 
 void rangePrev() {
   s_cfg.range_idx = static_cast<uint8_t>((s_cfg.range_idx + kRangeCount - 1) % kRangeCount);
-  save();
+  saveSoon();
 }
 
-float fetchRadiusKm() {
-  // Screen corner of the radar half (120 px from centre at 106 px outer ring),
-  // with a small margin so rim dots appear before aircraft enter the ring.
-  return range().outer_km * 1.25f;
-}
+float fetchRadiusKm() { return radiusFor(s_cfg.range_idx); }
 
 bool setLocation(double lat, double lon) {
   if (!validLatLon(lat, lon)) return false;
@@ -248,6 +302,19 @@ void formatAltitude(char* buf, size_t len, int32_t alt_ft, bool on_ground, bool 
     snprintf(buf, len, "FL%03ld", static_cast<long>((alt_ft + 50) / 100));
   } else {
     snprintf(buf, len, "%ldft", static_cast<long>(alt_ft));
+  }
+}
+
+void formatAltitudeShort(char* buf, size_t len, int32_t alt_ft, bool on_ground, bool valid) {
+  if (on_ground || !valid) {
+    formatAltitude(buf, len, alt_ft, on_ground, valid);  // GND / ---
+  } else if (s_cfg.alt_units == kM) {
+    snprintf(buf, len, "%ldm", static_cast<long>(lroundf(alt_ft * 0.03048f) * 10));
+  } else {
+    const long hundreds = lroundf(alt_ft / 100.0f);
+    // Same 18,000 ft switch to flight levels as formatAltitude, after rounding.
+    if (hundreds >= 180) snprintf(buf, len, "FL%03ld", hundreds);
+    else snprintf(buf, len, "%ldft", hundreds * 100);
   }
 }
 

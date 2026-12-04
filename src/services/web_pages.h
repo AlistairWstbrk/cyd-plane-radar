@@ -290,17 +290,36 @@ static const char kLive[] = R"HTML(
 <script>
 var cv=$('cv'),g=cv.getContext('2d');
 function rad(d){return d*Math.PI/180}
-function render(j){var W=cv.width,C=W/2,R=W*0.44,k=R/j.outer_km;g.fillStyle='#050d1a';g.fillRect(0,0,W,W);
-g.strokeStyle='#14532a';g.lineWidth=2;for(var i=1;i<=4;i++){g.beginPath();g.arc(C,C,R*i/4,0,7);g.stroke()}
+function trend(a){return a.vr>200?'↑':a.vr<-200?'↓':''}
+function render(j){
+// Draw in CSS pixels at the screen's resolution: crisp, and text keeps its size on phones.
+var W=cv.clientWidth||520,D=window.devicePixelRatio||1,n=Math.round(W*D);if(cv.width!=n){cv.width=cv.height=n}
+g.setTransform(D,0,0,D,0,0);var C=W/2,R=W*0.44,k=R/j.outer_km,F=W<420?11:13,S=W/520;
+g.fillStyle='#050d1a';g.fillRect(0,0,W,W);g.strokeStyle='#14532a';g.lineWidth=1.5;
+for(var i=1;i<=4;i++){g.beginPath();g.arc(C,C,R*i/4,0,7);g.stroke()}
 g.beginPath();g.moveTo(C-R,C);g.lineTo(C+R,C);g.moveTo(C,C-R);g.lineTo(C,C+R);g.stroke();
-g.fillStyle='#e9eef7';g.font='bold 18px system-ui';g.textAlign='center';g.fillText('N',C,24);g.fillText('S',C,W-8);g.fillText('E',W-12,C+6);g.fillText('W',12,C+6);
-g.font='13px system-ui';g.textAlign='right';g.fillText(j.range,C+R-6,C-6);
-j.aircraft.forEach(function(a){var r=a.dist*k;if(r>R)return;var x=C+Math.sin(rad(a.brg))*r,y=C-Math.cos(rad(a.brg))*r,h=rad(a.trk);
-g.strokeStyle='#ff00ff';g.beginPath();g.moveTo(x,y);g.lineTo(x+Math.sin(h)*a.gs/12,y-Math.cos(h)*a.gs/12);g.stroke();
-g.save();g.translate(x,y);g.rotate(h);g.fillStyle=a.emerg?'#ffcc00':'#ff2a2a';g.beginPath();g.moveTo(0,-11);g.lineTo(7,6);g.lineTo(-7,6);g.fill();g.restore();
-g.fillStyle='#fff';g.textAlign=x<C?'left':'right';g.font='bold 13px system-ui';g.fillText(a.call,x+(x<C?12:-12),y-2);g.fillStyle='#5ac8ff';g.font='12px system-ui';g.fillText(a.alt,x+(x<C?12:-12),y+12)});
-g.fillStyle='#fff';g.beginPath();g.arc(C,C,3,0,7);g.fill()}
-function tick(){api('GET','/api/aircraft').then(function(j){render(j);var h='';j.aircraft.forEach(function(a){h+='<tr><td><b>'+esc(a.call)+'</b>'+(a.emerg?' <span class=bad>'+esc(a.sqk)+'</span>':'')+'</td><td>'+esc(a.type)+'</td><td class="r">'+a.alt+'</td><td class="r">'+a.spd+'</td><td class="r">'+a.dists+'</td></tr>'});
+g.textBaseline='alphabetic';g.fillStyle='#e9eef7';g.font='bold '+(F+3)+'px system-ui';g.textAlign='center';
+g.fillText('N',C,F+6);g.fillText('S',C,W-6);g.fillText('E',W-10,C+5);g.fillText('W',10,C+5);
+g.font=F+'px system-ui';g.textAlign='right';g.fillText(j.range,C+R-4,C-5);
+var rw=g.measureText(j.range).width,box=[{x:C+R-4-rw,y:C-6-F,w:rw,h:F+2},{x:C-5,y:C-5,w:10,h:10},{x:C-9,y:0,w:18,h:F+9},{x:C-9,y:W-F-9,w:18,h:F+9},{x:0,y:C-F,w:20,h:F+8},{x:W-20,y:C-F,w:20,h:F+8}],P=[];
+j.aircraft.forEach(function(a){var r=a.dist*k;if(r<=R)P.push({a:a,x:C+Math.sin(rad(a.brg))*r,y:C-Math.cos(rad(a.brg))*r})});
+P.forEach(function(p){var a=p.a,h=rad(a.trk);box.push({x:p.x-8,y:p.y-8,w:16,h:16});
+g.strokeStyle='rgba(255,0,255,.5)';g.beginPath();g.moveTo(p.x,p.y);g.lineTo(p.x+Math.sin(h)*a.gs/12*S,p.y-Math.cos(h)*a.gs/12*S);g.stroke();
+g.save();g.translate(p.x,p.y);g.rotate(h);g.fillStyle=a.emerg?'#ffcc00':'#ff2a2a';g.beginPath();g.moveTo(0,-9);g.lineTo(6,5);g.lineTo(-6,5);g.fill();g.restore()});
+g.fillStyle='#fff';g.beginPath();g.arc(C,C,3,0,7);g.fill();
+// Tags: emergencies first, then nearest first. Preferred side (toward the centre),
+// other side, then callsign only; hidden if nothing fits. Same rules as the radar.
+function hit(b){if(b.x<0||b.y<0||b.x+b.w>W||b.y+b.h>W)return 1;for(var i=0;i<box.length;i++){var o=box[i];
+if(b.x<o.x+o.w&&o.x<b.x+b.w&&b.y<o.y+o.h&&o.y<b.y+b.h)return 1}return 0}
+var f1='bold '+F+'px system-ui',f2=(F-1)+'px system-ui';g.textAlign='left';g.textBaseline='top';
+P.filter(function(p){return p.a.emerg}).concat(P.filter(function(p){return !p.a.emerg})).forEach(function(p){
+var a=p.a,al=a.alt+trend(a),ty=a.type?'  '+a.type:'';g.font=f1;var w1=g.measureText(a.call).width;g.font=f2;
+var wa=g.measureText(al).width,w2=wa+g.measureText(ty).width,L=p.x<C;
+for(var t=0;t<4;t++){var rt=t%2?!L:L,two=t<2,w=two?Math.max(w1,w2):w1,h=(two?2:1)*(F+2),x=rt?p.x+10:p.x-10-w,y=p.y-h/2,b={x:x-1,y:y-1,w:w+2,h:h+2};
+if(hit(b))continue;box.push(b);g.font=f1;g.fillStyle=a.emerg?'#ff5050':'#fff';g.fillText(a.call,rt?x:x+w-w1,y);
+if(two){var x2=rt?x:x+w-w2;g.font=f2;g.fillStyle='#5ac8ff';g.fillText(al,x2,y+F+2);g.fillStyle='#7f93ad';g.fillText(ty,x2+wa,y+F+2)}
+break}})}
+function tick(){api('GET','/api/aircraft').then(function(j){render(j);var h='';j.aircraft.forEach(function(a){h+='<tr><td><b>'+esc(a.call)+'</b>'+(a.emerg?' <span class=bad>'+esc(a.sqk)+'</span>':'')+'</td><td>'+esc(a.type)+'</td><td class="r">'+a.alt+trend(a)+'</td><td class="r">'+a.spd+'</td><td class="r">'+a.dists+'</td></tr>'});
 $('tb').innerHTML=h||'<tr><td colspan=5><small>No aircraft in range</small></td></tr>';$('sum').textContent=j.aircraft.length+' aircraft · '+j.range+(j.sim?' · demo':'')}).catch(function(){}).then(function(){setTimeout(tick,2500)})}
 tick();
 </script>)HTML";

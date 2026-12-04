@@ -11,6 +11,7 @@ namespace services::airports {
 namespace {
 
 constexpr char kPath[] = "/airports.json";
+constexpr char kTmpPath[] = "/airports.tmp";
 Airport s_list[kMaxCustomAirports];
 size_t s_count = 0;
 uint32_t s_rev = 1;
@@ -28,16 +29,26 @@ bool save() {
   for (size_t i = 0; i < s_count; ++i) {
     toJson(s_list[i], arr.add<JsonObject>());
   }
-  File f = LittleFS.open(kPath, "w");
+  // Write a new file and rename it over the old one: a power cut mid-write
+  // leaves the previous list intact instead of an empty or half file.
+  File f = LittleFS.open(kTmpPath, "w");
   if (!f) return false;
-  serializeJson(doc, f);
+  const size_t want = measureJson(doc);
+  const size_t wrote = serializeJson(doc, f);
   f.close();
-  return true;
+  if (wrote != want) {
+    LittleFS.remove(kTmpPath);
+    return false;
+  }
+  return LittleFS.rename(kTmpPath, kPath);
 }
 
 void load() {
   s_count = 0;
-  if (!s_fs_ok || !LittleFS.exists(kPath)) return;
+  if (!s_fs_ok) return;
+  // Power lost between writing the new file and renaming it: use the new file.
+  if (!LittleFS.exists(kPath) && LittleFS.exists(kTmpPath)) LittleFS.rename(kTmpPath, kPath);
+  if (!LittleFS.exists(kPath)) return;
   File f = LittleFS.open(kPath, "r");
   if (!f) return;
   JsonDocument doc;

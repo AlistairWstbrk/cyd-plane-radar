@@ -315,13 +315,16 @@ bool connectSavedNetwork() {
   return tryConnectWithUi(String(ssid_buf), String(pass_buf));
 }
 
-bool openConfigPortal() {
+/** `may_time_out`: give up after kWifiPortalRetrySec unless a phone is on the setup AP. */
+bool openConfigPortal(bool may_time_out) {
   stopLanWebPortal();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(50);
   ui::status::portal();
   s_wm.setConfigPortalBlocking(false);
+  s_wm.setConfigPortalTimeout(may_time_out ? config::kWifiPortalRetrySec : config::kWifiPortalTimeoutSec);
+  s_wm.setAPClientCheck(may_time_out);
   s_wm.startConfigPortal(config::kPortalApName, services::device_code::get());
   while (s_wm.getConfigPortalActive()) {
     bootButtonPollLongPress();
@@ -418,7 +421,7 @@ bool wifiSetupConnect() {
   if (force_portal) {
     eraseWifiCredentials();
     Serial.println("Opening WiFi setup portal (after reset)");
-    if (openConfigPortal() && wifiLinkUp()) {
+    if (openConfigPortal(false) && wifiLinkUp()) {
       WiFi.setAutoReconnect(true);
       logConnected();
       return true;
@@ -433,12 +436,20 @@ bool wifiSetupConnect() {
     logConnected();
     return true;
   }
-  Serial.println(storedWifiCredentials() ? "Saved WiFi could not connect - opening setup portal"
-                                         : "No saved WiFi - opening setup portal");
-  if (openConfigPortal() && wifiLinkUp()) {
+  const bool have_saved = storedWifiCredentials();
+  Serial.println(have_saved ? "Saved WiFi could not connect - opening setup portal"
+                            : "No saved WiFi - opening setup portal");
+  if (openConfigPortal(have_saved) && wifiLinkUp()) {
     WiFi.setAutoReconnect(true);
     logConnected();
     return true;
+  }
+  if (have_saved) {
+    // Nobody used the portal: the saved network is probably just not up yet.
+    // Show the radar and keep trying it (loop() also nudges a reconnect).
+    Serial.println("Setup portal timed out - retrying the saved WiFi in the background");
+    startStaConnect(String(), String());
+    WiFi.setAutoReconnect(true);
   }
   Serial.println("WiFi connection failed");
   ui::status::connectFailed();

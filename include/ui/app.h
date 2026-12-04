@@ -33,6 +33,10 @@ void drawButton(Canvas& c, const Button& b, const char* label, BtnStyle style = 
 void drawHeader(Canvas& c, const char* title, bool back, const char* right = nullptr);
 constexpr Button kBackBtn{0, 0, 44, 30};
 void drawIconList(Canvas& c, int cx, int cy, uint16_t col);
+/** Climb/descend arrow (the UI fonts are ASCII only). Left edge x, centred on cy. */
+constexpr int kTrendW = 5;    // arrow width
+constexpr int kTrendGap = 2;  // space before it
+void drawTrend(Canvas& c, int x, int cy, int trend, uint16_t col);
 void drawIconSliders(Canvas& c, int cx, int cy, uint16_t col);
 
 // ---- screen modules ----
@@ -70,6 +74,7 @@ void detailTouch(const touch::Event& e);
 /** True while the night schedule is dimming the screen. */
 bool nightActive();
 
+void infoEnter();
 void infoDraw(Canvas& c, void*);
 void infoTouch(const touch::Event& e);
 void guideDraw(Canvas& c, void*);

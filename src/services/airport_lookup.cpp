@@ -320,6 +320,7 @@ void runLookup() {
     s_state = State::kError;
     return;
   }
+  adsb::closeIdleConnection();  // free the feed's kept TLS session for ours
   bool ok = false;
   {
     RangeClient rc;

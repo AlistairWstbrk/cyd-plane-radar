@@ -32,12 +32,29 @@ state = {
     "lookup": {"state": "idle", "progress": 0, "message": "", "ident": ""},
     "sim": 12,
 }
-# Built-in search index, parsed from the generated C++ table.
-INDEX = []
-for m in re.finditer(r'\{"([\w-]+)", "(\w*)", (\d+), (-?\d+), (-?\d+), "(.*?)" "\\0" "(.*?)" "\\0" "(.*?)"\}',
-                     (ROOT / "src" / "data" / "airport_index_data.cpp").read_text(encoding="utf-8")):
-    INDEX.append({"ident": m[1], "iata": m[2], "lat": int(m[4]) / 1e5, "lon": int(m[5]) / 1e5,
-                  "name": m[6], "city": m[7], "region": m[8]})
+# Built-in search index, parsed from the generated C++ table: entries carry
+# {ident, iata, lat_e5, lon_e5, text offset << 3 | kind}; texts are one blob of
+# "Name\0City\0Region\0" records split over string literals (each chunk adds a NUL).
+def load_index():
+    cpp = (ROOT / "src" / "data" / "airport_index_data.cpp").read_text(encoding="utf-8")
+    lit = r'"((?:[^"\\]|\\.)*)"'
+    unesc = lambda t: t.replace('\\"', '"').replace("\\\\", "\\")
+    blob = []
+    for line in cpp[cpp.index("const TextBlob kBlob = {"):cpp.index("static_assert")].splitlines()[1:]:
+        for part in re.findall(lit, line):
+            blob.append("\0" if part == "\\0" else unesc(part))
+        if line.rstrip().endswith(","):
+            blob.append("\0")
+    blob = "".join(blob)
+    out = []
+    for m in re.finditer(r'\{"([\w-]+)", "(\w*)", (-?\d+), (-?\d+), (\d+)u\}', cpp):
+        name, city, region = blob[int(m[5]) >> 3:].split("\0", 3)[:3]
+        out.append({"ident": m[1], "iata": m[2], "lat": int(m[3]) / 1e5, "lon": int(m[4]) / 1e5,
+                    "name": name, "city": city, "region": region})
+    return out
+
+
+INDEX = load_index()
 
 
 def search(q):
@@ -111,7 +128,9 @@ def aircraft():
         alt = rng.randint(1500, 38000)
         gs = rng.randint(120, 470)
         out.append({"hex": f"4{i:05x}", "call": rng.choice(["KLM", "BAW", "EZY", "RYR"]) + str(1000 + i * 37),
-                    "type": rng.choice(["B738", "A320", "E190", "A359"]), "reg": "", "alt": f"{alt}ft",
+                    "type": rng.choice(["B738", "A320", "E190", "A359"]), "reg": "",
+                    "alt": f"FL{round(alt / 100):03d}" if alt >= 17950 else f"{round(alt / 100) * 100}ft",
+                    "vr": rng.choice([-1400, -600, 0, 0, 0, 700, 1800]),
                     "spd": f"{gs}kt", "dists": f"{d:.1f}km", "gs": gs, "trk": rng.randint(0, 359),
                     "dist": round(d, 2), "brg": round(b), "sqk": "7700" if i == 3 else "1200",
                     "emerg": i == 3})

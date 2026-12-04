@@ -78,7 +78,14 @@ void drawDial(Canvas& c, const traffic::Target& t, const traffic::Cpa& cpa) {
     c.line(ax, ay, ax + static_cast<int>(sinf(tr) * 14), ay - static_cast<int>(cosf(tr) * 14), pal.select);
   }
   c.smoothCircle(kDialX, kDialY, 3, pal.text);
-  c.smoothCircle(ax, ay, 4, pal.aircraft);
+  // The aircraft as on the radar: an arrow pointing where it is heading.
+  const float h = t.ac.nose_deg * 0.01745329f;
+  const float sh = sinf(h), ch = cosf(h);
+  const int tipx = ax + static_cast<int>(lroundf(sh * 7)), tipy = ay - static_cast<int>(lroundf(ch * 7));
+  const int bx = ax - static_cast<int>(lroundf(sh * 3)), by = ay + static_cast<int>(lroundf(ch * 3));
+  const int wx = static_cast<int>(lroundf(ch * 4)), wy = static_cast<int>(lroundf(sh * 4));
+  const uint16_t col = settings::get().alt_colors ? altitudeColor(t.ac.alt_ft, t.ac.on_ground) : pal.aircraft;
+  c.triangle(tipx, tipy, bx + wx, by + wy, bx - wx, by - wy, col);
   char d[16];
   settings::formatDistance(d, sizeof(d), t.dist_km);
   c.text(d, kDialX, kDialY + kDialR + 3, pal.text_dim, Font::XS, textdatum_t::top_center);

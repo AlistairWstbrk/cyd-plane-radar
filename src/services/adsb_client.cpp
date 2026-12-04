@@ -31,6 +31,7 @@ constexpr unsigned long kRequestTimeoutMs = 8000;
 Aircraft s_aircraft[kMaxAircraft];
 size_t s_count = 0;
 unsigned long s_last_update_ms = 0;
+uint32_t s_publish_seq = 0;
 FeedStatus s_status = {};
 SemaphoreHandle_t s_mutex = nullptr;
 SemaphoreHandle_t s_net = nullptr;
@@ -40,6 +41,7 @@ void publish(const Aircraft* src, size_t count, uint16_t total, uint16_t fetch_m
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   memcpy(s_aircraft, src, sizeof(Aircraft) * count);
   s_count = count;
+  ++s_publish_seq;
   s_last_update_ms = millis();
   s_status.last_ok_ms = s_last_update_ms;
   s_status.ok_count++;
@@ -292,6 +294,17 @@ size_t snapshotAircraft(Aircraft* out, size_t max_out, unsigned long* out_last) 
   return n;
 }
 
+size_t visitAircraft(void (*fn)(const Aircraft&, size_t, void*), void* ctx,
+                     unsigned long* out_last, uint32_t* out_seq) {
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
+  const size_t n = s_count;
+  for (size_t i = 0; i < n; ++i) fn(s_aircraft[i], i, ctx);
+  if (out_last) *out_last = s_last_update_ms;
+  if (out_seq) *out_seq = s_publish_seq;
+  xSemaphoreGive(s_mutex);
+  return n;
+}
+
 FeedStatus status() {
   xSemaphoreTake(s_mutex, portMAX_DELAY);
   FeedStatus st = s_status;
@@ -299,9 +312,91 @@ FeedStatus status() {
   return st;
 }
 
+namespace {
+
+// One HTTPS connection to adsb.fi is kept open between polls (HTTP keep-alive),
+// so a poll does not pay for a TLS handshake (about a second, and ~40 KB of
+// allocations) every few seconds. Only the fetch task touches these, and only
+// while holding the network lock (closeIdleConnection() too).
+WiFiClientSecure* s_tls = nullptr;
+HTTPClient* s_http = nullptr;
+unsigned long s_conn_done_ms = 0;  // when the kept connection finished its last request
+unsigned long s_keepalive_ms = 0;  // how long the server keeps it idle (0 = none kept)
+constexpr unsigned long kDefaultKeepAliveMs = 15000;  // when the server does not say
+JsonDocument* s_filter = nullptr;
+
+void dropConnection() {
+  if (s_tls != nullptr) s_tls->stop();
+  s_keepalive_ms = 0;
+}
+
+void ensureClient() {
+  if (s_tls == nullptr) {
+    s_tls = new WiFiClientSecure();
+    s_tls->setInsecure();
+  }
+  if (s_http == nullptr) {
+    s_http = new HTTPClient();
+    s_http->setReuse(true);
+    s_http->setConnectTimeout(kConnectTimeoutMs);
+    s_http->setTimeout(kRequestTimeoutMs);
+  }
+  if (s_filter == nullptr) {
+    s_filter = new JsonDocument();
+    for (const char* key : {"lat", "lon", "true_heading", "mag_heading", "track", "dir", "gs",
+                            "tas", "ias", "alt_baro", "alt_geom", "baro_rate", "geom_rate",
+                            "seen_pos", "flight", "hex", "t", "r", "squawk", "category",
+                            "dbFlags"}) {
+      (*s_filter)[key] = true;
+    }
+  }
+}
+
+/** "timeout=5, max=100" -> 5000 ms (0 if absent). */
+unsigned long keepAliveTimeoutMs(const String& v) {
+  const char* p = strstr(v.c_str(), "timeout=");
+  if (p == nullptr) return 0;
+  const long s = atol(p + 8);
+  return s > 0 ? static_cast<unsigned long>(s) * 1000UL : 0;
+}
+
+/** Stream the "ac" array, keeping the nearest kMaxAircraft. False on a framing error. */
+bool parseBody(BodyReader& body, double clat, double clon, bool include_ground, size_t* n_out,
+               uint16_t* total_out, bool* found_ac) {
+  size_t n = 0;
+  uint16_t total = 0;
+  *found_ac = skipPast(body, "\"ac\"") && skipToArrayOpen(body);
+  if (*found_ac) {
+    JsonDocument doc;
+    for (;;) {
+      const DeserializationError err =
+          deserializeJson(doc, body, DeserializationOption::Filter(*s_filter));
+      if (err) break;  // empty array ("ac":[]) yields EmptyInput/InvalidInput here: fine
+      Aircraft ac;
+      JsonObjectConst p = doc.as<JsonObjectConst>();
+      if (parsePlane(p, &ac) && (include_ground || !ac.on_ground)) {
+        ++total;
+        keepNearest(&n, ac, distKm(clat, clon, ac.lat, ac.lon));
+      }
+      if (!nextElement(body)) break;
+    }
+  }
+  *n_out = n;
+  *total_out = total;
+  return !body.framingError();
+}
+
+}  // namespace
+
+void closeIdleConnection() {
+  dropConnection();
+}
+
 bool fetchUpdate(double clat, double clon, float radius_km, bool include_ground) {
   const unsigned long t0 = millis();
+  xSemaphoreTake(s_mutex, portMAX_DELAY);
   s_status.last_try_ms = t0;
+  xSemaphoreGive(s_mutex);
   String url = kApiBase;
   url += String(clat, 6);
   url += "/lon/";
@@ -309,80 +404,81 @@ bool fetchUpdate(double clat, double clon, float radius_km, bool include_ground)
   url += "/dist/";
   url += String(radius_km / kKmPerNm, 1);
 
-  JsonDocument filter;
-  for (const char* key : {"lat", "lon", "true_heading", "mag_heading", "track", "dir", "gs",
-                          "tas", "ias", "alt_baro", "alt_geom", "baro_rate", "geom_rate",
-                          "seen_pos", "flight", "hex", "t", "r", "squawk", "category",
-                          "dbFlags"}) {
-    filter[key] = true;
+  if (!netLock(15000)) return false;
+  ensureClient();
+  // A kept connection the server has probably closed by now: start fresh
+  // rather than wait for the request on it to fail.
+  if (s_keepalive_ms != 0 && millis() - s_conn_done_ms + 1000 >= s_keepalive_ms) dropConnection();
+
+  HTTPClient& http = *s_http;
+  bool ok = false;
+  int code = 0;
+  // Second attempt only when a reused connection turned out to be dead.
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const bool reusing = s_keepalive_ms != 0 && s_tls->connected();
+    if (!http.begin(*s_tls, url)) {
+      code = -100;
+      break;
+    }
+    static const char* kHeaders[] = {"Transfer-Encoding", "Keep-Alive"};
+    http.collectHeaders(kHeaders, 2);
+    http.addHeader("Accept", "application/json");
+    code = http.GET();
+    if (code < 0 && reusing) {
+      Serial.printf("adsb: kept connection failed (%d), reconnecting\n", code);
+      http.end();
+      dropConnection();
+      continue;
+    }
+    break;
   }
 
-  if (!netLock(15000)) return false;
-
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  bool ok = false;
-  do {
-    if (!http.begin(client, url)) {
-      recordError(-100);
-      break;
-    }
-    static const char* kHeaders[] = {"Transfer-Encoding"};
-    http.collectHeaders(kHeaders, 1);
-    http.setConnectTimeout(kConnectTimeoutMs);
-    http.setTimeout(kRequestTimeoutMs);
-    http.addHeader("Accept", "application/json");
-    const int code = http.GET();
-    if (code != HTTP_CODE_OK) {
-      Serial.printf("adsb: HTTP %d\n", code);
-      recordError(code);
-      break;
-    }
+  if (code == HTTP_CODE_OK) {
     WiFiClient* stream = http.getStreamPtr();
     if (stream == nullptr) {
       recordError(-101);
-      break;
-    }
-    const auto framing = http.header("Transfer-Encoding").equalsIgnoreCase("chunked")
-                             ? services::http::BodyFraming::kChunked
-                             : services::http::BodyFraming::kIdentity;
-    SocketSource src(http, *stream, millis() + kRequestTimeoutMs);
-    BodyReader body(src, framing, http.getSize());
-
-    size_t n = 0;
-    uint16_t total = 0;
-    if (skipPast(body, "\"ac\"") && skipToArrayOpen(body)) {
-      JsonDocument doc;
-      for (;;) {
-        const DeserializationError err =
-            deserializeJson(doc, body, DeserializationOption::Filter(filter));
-        if (err) {
-          // Empty array ("ac":[]) yields EmptyInput/InvalidInput here: fine.
-          break;
-        }
-        Aircraft ac;
-        JsonObjectConst p = doc.as<JsonObjectConst>();
-        if (parsePlane(p, &ac) && (include_ground || !ac.on_ground)) {
-          ++total;
-          keepNearest(&n, ac, distKm(clat, clon, ac.lat, ac.lon));
-        }
-        if (!nextElement(body)) break;
-      }
-      ok = !body.framingError();
     } else {
-      Serial.println("adsb: no \"ac\" array in response");
-      recordError(-102);
+      const auto framing = http.header("Transfer-Encoding").equalsIgnoreCase("chunked")
+                               ? services::http::BodyFraming::kChunked
+                               : services::http::BodyFraming::kIdentity;
+      SocketSource src(http, *stream, millis() + kRequestTimeoutMs);
+      BodyReader body(src, framing, http.getSize());
+      size_t n = 0;
+      uint16_t total = 0;
+      bool found_ac = false;
+      ok = parseBody(body, clat, clon, include_ground, &n, &total, &found_ac);
+      if (!found_ac) {
+        ok = false;
+        Serial.println("adsb: no \"ac\" array in response");
+        recordError(-102);
+      } else if (!ok) {
+        recordError(-103);
+      }
+      // Read the rest of the body (closing brace, final chunk) so the
+      // connection is positioned at the next response; keep it only if that worked.
+      body.drain();
+      if (body.complete() && !body.framingError()) {
+        const unsigned long ka = keepAliveTimeoutMs(http.header("Keep-Alive"));
+        s_keepalive_ms = ka ? ka : kDefaultKeepAliveMs;
+      } else {
+        dropConnection();
+      }
+      if (ok) {
+        publish(s_parsed, n, total, static_cast<uint16_t>(millis() - t0));
+        Serial.printf("adsb: %u aircraft (%u in range) %lums heap %u\n",
+                      static_cast<unsigned>(n), total, millis() - t0, ESP.getFreeHeap());
+      }
     }
-    if (ok) {
-      publish(s_parsed, n, total, static_cast<uint16_t>(millis() - t0));
-      Serial.printf("adsb: %u aircraft (%u in range) %lums heap %u\n",
-                    static_cast<unsigned>(n), total, millis() - t0, ESP.getFreeHeap());
-    } else if (body.framingError()) {
-      recordError(-103);
-    }
-  } while (false);
-  http.end();
+  } else if (code != -100) {
+    Serial.printf("adsb: HTTP %d\n", code);
+    recordError(code);
+    dropConnection();  // error body left unread (or transport error): start fresh next time
+  } else {
+    recordError(-100);
+  }
+  http.end();  // keeps the socket open when the response allowed it (and we did not drop it)
+  if (!s_tls->connected()) s_keepalive_ms = 0;
+  s_conn_done_ms = millis();
   netUnlock();
   return ok;
 }

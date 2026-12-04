@@ -12,12 +12,13 @@ struct Airport {
   int32_t lon_e7;
 };
 
+// 16-bit fields last: 20 bytes per runway, no padding.
 struct Runway {
-  uint16_t airport_idx;
   int32_t le_lat_e7;
   int32_t le_lon_e7;
   int32_t he_lat_e7;
   int32_t he_lon_e7;
+  uint16_t airport_idx;
   uint16_t length_m;
 };
 

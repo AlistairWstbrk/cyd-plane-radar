@@ -15,12 +15,18 @@ enum class Font : uint8_t { XS, S, M, L, XL };
  * fit in one heap block. Frames are composed band by band into a 320xN sprite
  * and pushed; every draw call takes screen coordinates and the canvas shifts
  * them by the band offset. The result is flicker-free full-frame updates.
+ *
+ * Two band sprites are used in turn: while the SPI DMA sends one band to the
+ * panel, the CPU draws the next into the other, so a frame costs about
+ * max(draw, transfer) instead of draw + transfer.
  */
 struct Canvas {
   lgfx::LovyanGFX* g;
   int oy;      // screen y of the band's first row
   int h;       // band height
-  int band;    // band index (0 = top)
+  int band;    // band index (0 = top, always drawn first)
+  unsigned long ms;  // millis() at the start of the frame: animations read this,
+                     // not millis(), so every band of a frame shows the same instant
 
   bool rows(int y0, int y1) const { return y1 >= oy && y0 < oy + h; }
 

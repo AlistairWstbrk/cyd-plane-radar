@@ -22,6 +22,7 @@ struct Target {
   int16_t sx, sy;         // screen position (valid when inside)
   bool inside;            // within the outer ring
   uint8_t trail_idx;      // 255 = none
+  uint8_t feed_idx;       // position in the feed list (internal)
 };
 
 /** Refresh from the feed (snapshot + dead-reckoning + filters). */

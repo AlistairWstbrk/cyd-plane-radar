@@ -13,6 +13,7 @@ struct Palette {
   uint16_t center;
   uint16_t aircraft;
   uint16_t track;
+  uint16_t track_dim;   // speed vectors of unselected aircraft
   uint16_t tag_call;
   uint16_t tag_type;
   uint16_t tag_alt;

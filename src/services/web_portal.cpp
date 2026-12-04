@@ -85,6 +85,7 @@ bool s_ota_locked = false;
 void otaLock() {
   if (s_ota_locked) return;
   s_ota_locked = services::adsb::netLock(20000);
+  if (s_ota_locked) services::adsb::closeIdleConnection();  // free its TLS session
   Serial.printf("OTA: network %s, heap %u (largest block %u)\n", s_ota_locked ? "paused" : "busy",
                 ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
@@ -120,9 +121,14 @@ void handleOtaUpload() {
       Serial.printf("OTA: %u bytes, %s\n", static_cast<unsigned>(up.totalSize),
                     s_ota_err.length() ? s_ota_err.c_str() : "ok");
       break;
-    default:  // aborted
+    default:  // aborted (client went away)
       Update.abort();
       s_ota_err = "upload interrupted";
+      // The web server may never call handle() for a dropped upload, so
+      // release the network lock here or the aircraft feed stays paused.
+      s_ota_started = false;
+      otaUnlock();
+      ui::requestRedraw();
       break;
   }
 }
@@ -158,6 +164,7 @@ void handleOtaDone() {
   }
   ui::status::firmwareUpdate(1);
   s.client().flush();
+  settings::flush();
   delay(800);
   ESP.restart();
 }
@@ -336,8 +343,9 @@ void handleAircraft() {
     a["call"] = ac.callsign;
     a["type"] = ac.type;
     a["reg"] = ac.reg;
-    settings::formatAltitude(b, sizeof(b), ac.alt_ft, ac.on_ground, ac.alt_valid);
+    settings::formatAltitudeShort(b, sizeof(b), ac.alt_ft, ac.on_ground, ac.alt_valid);
     a["alt"] = b;
+    a["vr"] = (ac.on_ground || !ac.alt_valid) ? 0 : ac.vrate_fpm;  // for the climb/descend arrow
     settings::formatSpeed(b, sizeof(b), ac.gs_knots);
     a["spd"] = b;
     settings::formatDistance(b, sizeof(b), t.dist_km);
