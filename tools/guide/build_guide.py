@@ -3,7 +3,7 @@
     python tools/guide/build_guide.py
 
 Inputs
-  sim/sim_out/*.png            device screenshots (run sim/plane_radar_sim.exe first)
+  sim/sim_out/*.png            device screenshots (run the simulator into sim/sim_out first)
   docs/guide/shots/web_*.png   web-page screenshots (tools/guide/capture.py)
   include/config.h             kGuideUrl: the address the QR codes point to
 
@@ -17,7 +17,9 @@ Needs Google Chrome (HTML to PDF), PyMuPDF (fitz), Pillow and segno.
 import base64
 import html
 import io
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -30,8 +32,19 @@ ROOT = Path(__file__).resolve().parents[2]
 SIM = ROOT / "sim" / "sim_out"
 SHOTS = ROOT / "docs" / "guide" / "shots"
 DOCS = ROOT / "docs"
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
+def find_chrome():
+    """Google Chrome / Chromium: $CHROME, else the usual install locations."""
+    for c in (os.environ.get("CHROME"),
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              shutil.which("google-chrome"), shutil.which("chromium"), shutil.which("chromium-browser")):
+        if c and Path(c).exists():
+            return c
+    raise SystemExit("Google Chrome not found - set CHROME=/path/to/chrome")
+
+
+CHROME = find_chrome()
 CFG = (ROOT / "include" / "config.h").read_text(encoding="utf-8")
 GUIDE_URL = re.search(r'kGuideUrl\[\] = "([^"]+)"', CFG)[1]
 VERSION = re.search(r'kFirmwareVersion\[\] = "([^"]+)"', CFG)[1]
@@ -278,13 +291,14 @@ def body():
     A(ix("Web login", "login"))
     A(ix("Device code", "login"))
     A(ix("admin (user name)", "login"))
-    A(row(devfig("60_info", "Device info shows the web login"),
+    A(row(devfig("60_info", "Device info: tap WEB LOGIN to show the code"),
           "<p>Every radar has its own random 8-character code. It is used twice:</p><ul>"
           "<li>as the password of the <b>PlaneRadar-Setup</b> Wi-Fi, and</li>"
           "<li>as the password of the web pages once the radar is on your network. The user name is "
           "<b>admin</b>.</li></ul>"
           f"<p>You can always find it on the radar under {P('Settings &rsaquo; Airports &amp; night &rsaquo; Device info')} "
-          "(row <b>WEB LOGIN</b>). It stays the same after Wi-Fi resets and updates.</p>"))
+          "&mdash; tap the <b>WEB LOGIN</b> row to show it (it is hidden again when you leave the screen). "
+          "It stays the same after Wi-Fi resets and updates.</p>"))
     A(sec("connecting", "First connection"))
     A(ix("Connecting screen", "connecting"))
     A(row(devfig("02_connecting", "Connecting to Wi-Fi", "sm"),
@@ -304,11 +318,11 @@ def body():
     A(ix("Speed vector", "layout"))
     A(ix("Trails", "layout"))
     A('<div class="row">' + annot("20_radar_classic", [
-        (1, 120, 120), (2, 92, 70), (3, 205, 124), (4, 155, 158), (5, 100, 222),
+        (1, 120, 120), (2, 92, 70), (3, 205, 124), (4, 157, 120), (5, 100, 222),
         (6, 280, 16), (7, 252, 37), (8, 282, 118), (9, 260, 197), (10, 300, 197),
         (11, 260, 234), (12, 300, 234)], 4.0) + '<div class="txt">' + legend([
         (1, "<b>Centre</b>: your home airport. Its runways are drawn to scale."),
-        (2, "<b>Aircraft</b>: the arrow points along its track; the line ahead shows speed and direction (longer is faster); the fading line behind is its trail."),
+        (2, "<b>Aircraft</b>: the arrow points along its track; the line ahead shows speed and direction (longer is faster); the fading line behind is its trail. The tag shows the callsign, then the altitude (to the nearest 100 ft, with a small arrow when climbing or descending) and the aircraft type."),
         (3, "<b>Range</b>: distance of the 3rd ring."),
         (4, "<b>Alert ring</b> (dashed red): aircraft inside it trigger a proximity alert, if turned on."),
         (5, "<b>Rim dots</b>: aircraft just outside the outer ring."),
@@ -349,7 +363,7 @@ def body():
     A(row(devfig("26_labels_callsign", "Labels set to callsign only", "sm"),
           f"<ul><li>{K('-')} and {K('+')} zoom out and in. Ranges: 2, 5, 10, 15, 25, 40 and 60 km "
           "(shown in your chosen units).</li>"
-          "<li><b>Press and hold</b> on the scope to switch labels between full (callsign, type, altitude), "
+          "<li><b>Press and hold</b> on the scope to switch labels between full (callsign, then altitude and type), "
           "callsign only, and off.</li>"
           "<li>A short press of the <b>BOOT</b> button also steps through the ranges.</li></ul>"
           "<p>When many aircraft are close together, labels that would overlap are hidden automatically. "
@@ -434,7 +448,7 @@ def body():
     A(sec("mylist", "Your airports"))
     A(ix("Your airports (list)", "mylist"))
     A(ix("Delete an airport", "mylist"))
-    A(row(devfig("50_airports_empty", "Saved airports", "sm"),
+    A(row(devfig("54_airports_two", "Saved airports", "sm"),
           f"<p>{P('Settings &rsaquo; Airports &amp; night &rsaquo; Airports')} lists the airports you saved "
           f"(up to 24). They are drawn in violet. {K('HOME')} centres the radar on one; {K('DEL')} removes it "
           f"after you confirm. {K('FIND')} opens the search.</p>"))
@@ -534,7 +548,7 @@ def body():
     A("<ol><li>On the radar open " + P("Settings &rsaquo; Airports &amp; night &rsaquo; Device info") + ".</li>"
       "<li>Scan the QR code, or type the <b>WEB</b> address shown (for example http://192.168.1.57) into a "
       "browser. On most computers and iPhones <b>http://plane-radar.local</b> also works.</li>"
-      "<li>Log in with user <b>admin</b> and the code shown on the same screen (row <b>WEB LOGIN</b>). "
+      "<li>Log in with user <b>admin</b> and the code from the same screen (tap the <b>WEB LOGIN</b> row to show it). "
       "You stay logged in while you use the pages.</li></ol>")
     A("<p>Every page has the same header and four tabs: <b>Home</b>, <b>Radar</b>, <b>Airports</b> and "
       "<b>Live</b>. The badge at the top right shows <b>Online</b> and your home airport.</p>")
@@ -569,7 +583,7 @@ def body():
     A(sec("weblive", "Live traffic"))
     A(ix("Web: Live traffic", "weblive"))
     A(row(phonefig(web("live"), "Live traffic"),
-          "<p>A larger radar and a table of every aircraft the radar sees, updated every second. Emergency "
+          "<p>A larger radar and a table of every aircraft the radar sees, updated every few seconds. Emergency "
           "squawks are shown in red.</p>"))
     A(sec("webwifi", "Change Wi-Fi network"))
     A(ix("Change Wi-Fi network", "webwifi"))
@@ -621,7 +635,7 @@ def body():
         ["Colours look inverted", "Settings > Units & alerts > Invert colours."],
         ["Picture upside down", "Settings > Units & alerts > Rotate 180."],
         ["Night mode at the wrong time", "Set your time zone on the web Radar page (Screen & clock)."],
-        ["Web page asks for a login", "User admin, password = the code under Settings > Device info (WEB LOGIN)."],
+        ["Web page asks for a login", "User admin, password = the code under Settings > Device info (tap WEB LOGIN to show it)."],
         ["Cannot open plane-radar.local", "Use the IP address shown under Device info instead (some Android phones "
          "do not support .local names)."],
         ["Screen blank or frozen", "Unplug for 5 seconds and plug in again. Try another USB power supply."],
@@ -767,54 +781,82 @@ def build_guide():
 CARD_CSS = """
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { margin: 0; font: 7.9pt/1.33 "Segoe UI", system-ui, sans-serif; color: #000; }
-.card { width: 4.25in; height: 5.5in; padding: 0.2in 0.22in 0.18in; display: flex; flex-direction: column; overflow: hidden; }
-.top { display: flex; align-items: center; gap: 8pt; border-bottom: 2pt solid #000; padding-bottom: 5pt; }
-.logo { width: 22pt; height: 22pt; border-radius: 50%; border: 2.5pt solid #000; position: relative; flex: none; }
+body { margin: 0; font: 7.5pt/1.3 "Segoe UI", system-ui, sans-serif; color: #000; }
+.card { width: 4.25in; height: 5.5in; padding: 0.19in 0.21in 0.16in; display: flex; flex-direction: column; overflow: hidden; }
+.top { display: flex; align-items: center; gap: 7pt; border-bottom: 2pt solid #000; padding-bottom: 4pt; }
+.logo { width: 20pt; height: 20pt; border-radius: 50%; border: 2.4pt solid #000; position: relative; flex: none; }
 .logo:after { content: ""; position: absolute; left: 50%; top: 50%; width: 3pt; height: 3pt; margin: -1.5pt; border-radius: 50%; background: #000; }
-h1 { font-size: 15pt; margin: 0; line-height: 1; color: #000; }
-.sub { font-size: 8pt; color: #444; margin-top: 2pt; }
-h2 { font-size: 8.6pt; margin: 5pt 0 1.5pt; color: #000; text-transform: uppercase; letter-spacing: .4pt; }
-ol { margin: 0; padding-left: 13pt; }
-li { margin: 1pt 0; }
+h1 { font-size: 14.5pt; margin: 0; line-height: 1; color: #000; }
+.sub { font-size: 7.6pt; color: #444; margin-top: 2pt; }
+h2 { display: flex; align-items: center; gap: 5pt; font-size: 8.4pt; margin: 4.4pt 0 1.4pt; color: #000;
+     text-transform: uppercase; letter-spacing: .4pt; }
+h2 .n { flex: none; width: 11.5pt; height: 11.5pt; border-radius: 50%; background: #000; color: #fff;
+        font-size: 7.4pt; line-height: 11.5pt; text-align: center; letter-spacing: 0; }
+p { margin: 0; }
+ol { margin: 0; padding-left: 12pt; }
+li { margin: .8pt 0; }
 b { color: #000; }
-.k { display: inline-block; padding: 0 3pt; border: .8pt solid #888; border-radius: 3pt; background: #f2f2f2; font-weight: 600; font-size: 7.6pt; line-height: 1.35; }
-.shot { display: flex; gap: 7pt; align-items: center; margin-top: 4pt; }
+.note { margin-top: 2pt; padding: 2pt 5pt; border-left: 2pt solid #000; background: #efefef; font-size: 7.2pt; }
+.k { display: inline-block; padding: 0 2.5pt; border: .8pt solid #888; border-radius: 3pt; background: #f2f2f2;
+     font-weight: 600; font-size: 7.2pt; line-height: 1.3; }
+.shot { display: flex; gap: 7pt; align-items: center; }
 .shot .dev { background: #2a2a2a; padding: 3pt; border-radius: 4pt; flex: none; }
-.shot .dev img { width: 1.42in; display: block; }
-.ctl { margin: 0; padding: 0; list-style: none; font-size: 7.4pt; }
-.ctl li { margin: 0 0 1.5pt; }
-.foot { margin-top: auto; display: flex; gap: 8pt; align-items: center; border-top: 1pt solid #bbb; padding-top: 5pt; }
-.foot img { width: 0.85in; height: 0.85in; flex: none; }
-.foot .t { font-size: 7.4pt; line-height: 1.3; }
-.foot .t b { font-size: 9pt; }
-.small { font-size: 7.2pt; color: #444; }
+.annot { position: relative; display: block; }
+.annot img { width: 1.52in; display: block; }
+.pin, .ctl .pin { display: inline-block; width: 9.5pt; height: 9.5pt; border-radius: 50%; background: #fff; color: #000;
+       font: 700 6.6pt/9.5pt "Segoe UI", system-ui, sans-serif; text-align: center; box-shadow: 0 0 0 1pt #000; }
+.annot .pin { position: absolute; margin: -4.75pt 0 0 -4.75pt; }
+.ctl { margin: 0; padding: 0; list-style: none; font-size: 7.3pt; }
+.ctl li { display: flex; gap: 4pt; align-items: flex-start; margin: 0 0 3pt; line-height: 1.25; }
+.ctl .pin { flex: none; margin-top: .3pt; }
+.boot { margin-top: 3pt; font-size: 7.3pt; }
+.foot { margin-top: auto; display: flex; gap: 7pt; align-items: center; border-top: 1pt solid #bbb; padding-top: 4pt; }
+.foot img { width: 0.64in; height: 0.64in; flex: none; }
+.foot .t { font-size: 7.2pt; line-height: 1.3; }
+.foot .h { font-weight: 700; font-size: 8.6pt; }
+.small { font-size: 6.9pt; color: #444; }
+.nw { white-space: nowrap; }
 """
+
+# Pins on the radar screenshot, in 320x240 screen pixels (21_radar_selected).
+CARD_PINS = [(1, 96, 92), (2, 300, 128), (3, 281, 183), (4, 260, 220), (5, 300, 220)]
 
 
 def card_html():
+    pins = "".join(f'<span class="pin" style="left:{x / 3.2:.2f}%;top:{y / 2.4:.2f}%">{n}</span>'
+                   for n, x, y in CARD_PINS)
     return f"""<div class="card">
 <div class="top"><div class="logo"></div><div><h1>Plane Radar</h1><div class="sub">Quick start &middot; live aircraft around you</div></div></div>
-<h2>1 &middot; Power</h2>
-<p style="margin:0">Plug into any USB charger (5 V, 1 A). First start: <b>tap the tip of each arrow</b> to calibrate the screen.</p>
-<h2>2 &middot; Wi-Fi and home airport</h2>
+
+<h2><span class="n">1</span>Power on</h2>
+<p>Use a <b>USB-A charger</b> (5 V, 1 A) and cable: a USB-C-to-USB-C charger often leaves it dark.
+First start: <b>tap each arrow tip</b> with a fingernail to calibrate (to redo it, hold a finger on the screen at power-on).</p>
+
+<h2><span class="n">2</span>Connect to Wi-Fi</h2>
 <ol>
-<li>The screen turns yellow. Scan <b>1. JOIN WI-FI</b> with your phone, or join <b>PlaneRadar-Setup</b> with the <b>Password</b> shown under it.</li>
-<li>The setup page opens (or scan <b>2. OPEN PAGE</b>). Tap <b>Wi-Fi &amp; home airport</b>.</li>
-<li>Pick your network (2.4 GHz) and type its password. Type your nearest airport, e.g. <i>Tampa</i> or <i>KTPA</i>, tap it, then <b>Save</b>.</li>
+<li>The screen turns yellow. Scan <b>1. JOIN WI-FI</b> with your phone (or join <b>PlaneRadar-Setup</b>, password on screen).</li>
+<li>On the page that opens (or scan <b>2. OPEN PAGE</b>), tap <b class="nw">Wi-Fi &amp; home airport</b>.</li>
+<li>Pick your 2.4 GHz network, enter its password, find your nearest airport (<i>Tampa</i>, <i>KTPA</i>) and tap <b>Save</b>. Planes appear within a minute.</li>
 </ol>
-<h2>3 &middot; Use it</h2>
-<div class="shot"><div class="dev"><img src="{dev('21_radar_selected')}"></div>
+
+<h2><span class="n">3</span>Use it</h2>
+<div class="shot"><div class="dev"><div class="annot"><img src="{dev('21_radar_selected')}">{pins}</div></div>
 <ul class="ctl">
-<li><b>Tap a plane</b>: select it</li>
-<li><b>Tap the card</b>: details, overhead time</li>
-<li><b>Hold</b> the radar: labels</li>
-<li><span class="k">-</span> <span class="k">+</span> zoom</li>
-<li><b>List</b> / <b>sliders</b>: traffic list / settings</li>
-<li><b>BOOT</b> press: range &middot; hold 3 s: reset Wi-Fi</li>
+<li><span class="pin">1</span><span><b>Tap a plane</b> to select it; <b>hold</b> the radar to change labels</span></li>
+<li><span class="pin">2</span><span><b>Tap the card</b>: details, overhead time</span></li>
+<li><span class="pin">3</span><span>Zoom out / in</span></li>
+<li><span class="pin">4</span><span>Traffic list</span></li>
+<li><span class="pin">5</span><span>Settings (swipe for 4 pages)</span></li>
 </ul></div>
-<p style="margin:5pt 0 0">Change settings from your phone: <b>Settings &rsaquo; Device info</b> shows the web address and login (user <b>admin</b>).</p>
-<div class="foot"><img src="{qr_svg(GUIDE_URL, 3)}"><div class="t"><b>Full user guide (PDF)</b><br>Scan for every feature, settings and troubleshooting. Also on the radar: <b>Settings &rsaquo; System &rsaquo; User guide</b>.<br><span class="small">For fun only, not for navigation.</span></div></div>
+<p class="boot"><b>BOOT button</b>: press to change range. Hold 3 s to <b>erase Wi-Fi, location and settings</b> and start setup again.</p>
+
+<h2><span class="n">4</span>From your phone</h2>
+<p>Same Wi-Fi: open <b>http://plane-radar.local</b> for every setting and live traffic. User <b>admin</b>,
+setup password (both in <b class="nw">Settings &rsaquo; Device info</b>).</p>
+
+<div class="foot"><img src="{qr_svg(GUIDE_URL, 3)}"><div class="t"><div class="h">Full user guide (PDF)</div>
+Every feature, setting and fix. On the radar: <b class="nw">Settings &rsaquo; System &rsaquo; User guide</b>.<br>
+<span class="small">For fun only, not for navigation.</span></div></div>
 </div>"""
 
 
@@ -824,6 +866,11 @@ def build_card():
     render(one, DOCS / "quick-start.pdf")
     d = fitz.open(DOCS / "quick-start.pdf")
     assert d.page_count == 1, f"quick start spills onto {d.page_count} pages"
+    # The card clips overflow instead of adding a page: make sure its last line is
+    # still inside the bottom padding (0.16 in), i.e. nothing was cut off.
+    page = d[0]
+    last = page.search_for("not for navigation")
+    assert last and last[0].y1 <= page.rect.height - 0.12 * 72, "quick start card overflows: shorten the text"
     d.close()
     sheet = (f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Plane Radar quick start (4-up)</title><style>"
              f"@page {{ size: 8.5in 11in; margin: 0; }}{CARD_CSS}"

@@ -3,8 +3,15 @@
 Needs the portal mock running (python tools/portal_preview.py, port 8080) and
 Google Chrome. Writes docs/guide/shots/web_*.png at phone width, trimmed to
 the page content.
+
+    python tools/guide/capture.py            all pages
+    python tools/guide/capture.py live home  only these
+Set PORTAL_URL if the mock runs elsewhere, CHROME if Chrome is not found.
 """
+import os
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -12,8 +19,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs" / "guide" / "shots"
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
-BASE = "http://localhost:8080"
+BASE = os.environ.get("PORTAL_URL", "http://localhost:8080")
 
 PAGES = {
     "home": "/",
@@ -25,6 +31,17 @@ PAGES = {
     "airports_find": "/airports?type=ident:orlando",
     "live": "/live",
 }
+
+
+def find_chrome():
+    """Google Chrome / Chromium: $CHROME, else the usual install locations."""
+    for c in (os.environ.get("CHROME"),
+              r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+              "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              shutil.which("google-chrome"), shutil.which("chromium"), shutil.which("chromium-browser")):
+        if c and Path(c).exists():
+            return c
+    raise SystemExit("Google Chrome not found - set CHROME=/path/to/chrome")
 
 
 def trim(path: Path):
@@ -42,11 +59,18 @@ def trim(path: Path):
 
 
 def main():
+    chrome = find_chrome()
+    only = sys.argv[1:]
+    unknown = [n for n in only if n not in PAGES]
+    if unknown:
+        raise SystemExit(f"unknown page(s) {unknown}; choose from {list(PAGES)}")
     OUT.mkdir(parents=True, exist_ok=True)
     prof = tempfile.mkdtemp(prefix="guidecap")
     for name, url in PAGES.items():
+        if only and name not in only:
+            continue
         out = OUT / f"web_{name}.png"
-        subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+        subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
                         "--force-device-scale-factor=2", "--window-size=500,2400",
                         "--virtual-time-budget=6000", f"--user-data-dir={prof}",
                         f"--screenshot={out}", BASE + url],
